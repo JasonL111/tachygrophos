@@ -1,7 +1,13 @@
 #![windows_subsystem = "windows"]
 #[cfg(windows)]
 include!("win.rs");
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+fn main() -> eframe::Result {
+    linux::run()
+}
+#[cfg(not(any(windows, target_os = "linux")))]
 fn main() {
-    eprintln!("请在 Windows 上运行。")
+    eprintln!("当前版本支持 Linux 和 Windows。")
 }

@@ -1,12 +1,33 @@
-# TinyASR GUI · 中文离线转写
+# TinyASR GUI 0.2 · Linux x86_64
 
-Windows 10/11 x64 便携预览版。完整解压后运行 TinyASR.exe，保留旁边的 models 目录。选择简体或繁体，再拖入一个本地音频文件。转写完成后可直接修改文字、复制全文或导出 UTF-8 TXT。关闭时不保存草稿。取消会保留原文。程序未签名。
+Rust + egui 桌面预览版。界面参考 GNOME HIG，使用 egui 自绘控件。支持中文简体、繁体，音频在本机处理。模型只在任务中加载。程序不保存录音和历史，退出前请导出需要保留的文字。
 
-使用 Windows Media Foundation 解码，格式支持取决于系统编解码器。优先使用 PCM WAV，亦可尝试 MP3、M4A 等。Windows N 版需要 Media Feature Pack。模型仅在转写时加载，工作线程最多使用 4 个推理线程。首版仅做单文件转写，无录音或全局热键。请核对数字、人名等关键信息。
+## 在 openSUSE 上使用
 
-## 构建
+在下载目录中运行
 
-在 Windows x64 上安装 Rust stable 和 MSVC C++ 生成工具，在项目根目录运行 cargo build --release --locked。将 target/release/tinyasr-gui.exe 放到便携包目录，可改名 TinyASR.exe。源码包不含模型。可复制离线包的 models 目录，或从下方链接下载、解压，保留以下相对路径。括号内为解压后 SHA-256。
+```sh
+tar -xzf TinyASR-Linux-x86_64.tar.gz
+cd TinyASR
+./tinyasr-gui
+```
+
+可选运行 ./add-to-menu.sh 添加当前用户的应用菜单入口，不需要 root。若移动解压目录，请重新运行此脚本。删除入口时，移除 ~/.local/share/applications/io.github.tinyasr.Gui.desktop 和 ~/.local/share/icons/hicolor/scalable/apps/io.github.tinyasr.Gui.svg 即可。若设置了 XDG_DATA_HOME，路径以该目录为准。
+
+- 听写时，点击“开始听写”或按 Ctrl+R，等到“正在听写”和红色电平表出现后再说话。浅蓝色或蓝色为临时文字，停顿时模型会修订。再次按 Ctrl+R 或点击“停止听写”结束。使用系统默认麦克风，无全局按键监听。
+- 导入时，选择“音频文件”或按 Ctrl+O，也可以拖入单个本地文件。支持 PCM WAV、MP3、FLAC、AAC 编码 M4A 和 Ogg Vorbis。格式取决于内部编码。不包含 Opus 解码。也可用 ./tinyasr-gui /path/to/audio.mp3 打开。
+- 两页各保留一份结果。转写结束后可以编辑，复制全文或用 Ctrl+S 导出 UTF-8 TXT。取消文件任务时已显示的部分结果可保留。请核对数字和人名。
+- 预编译包面向现代 x86_64 Linux 桌面，需 glibc 2.35 以上、OpenGL、X11 或 Wayland、fontconfig 和中文字体（如 Noto Sans CJK）。默认输入由 PulseAudio 或 PipeWire 的 PulseAudio 兼容服务提供，需 libpulse-simple.so.0。无需 FFmpeg。未在 openSUSE 实机验证。若需排查字体，可运行 fc-match 'sans-serif:lang=zh-cn:charset=4e2d'。如系统版本太旧，请本地编译。
+
+## 源代码与测试
+
+在 Linux 上使用当前稳定版 Rust、C 链接器和 pkg-config，运行 cargo build --release --locked。将 models 放在 target/release/tinyasr-gui 旁。源码包保留原 Windows 文件转写实现，Android 尚未接入。
+
+测试时将 MODEL_DIR 指向解压后的模型目录，TEST_AUDIO 指向普通话音频，TEST_PCM 指向 16 kHz 单声道有符号 16 位小端裸 PCM 普通话语音，运行 cargo test --release --locked -- --ignored --nocapture。测试覆盖简繁体、文件解码与流式临时输出。另在 Debian X11 虚拟桌面用 PulseAudio 虚拟输入验证了麦克风、剪贴板和文本导出。没有测试实体麦克风或 Wayland。
+
+## 模型与许可
+
+完整便携包已包含模型。源码用户可下载并解压以下文件。括号为解压后 SHA-256。识别引擎来自 https://github.com/dkaraush/tinyasr 。依赖版本见 Cargo.lock。Symphonia 使用 MPL 2.0，未修改的源代码可从 https://github.com/pdeljanov/Symphonia/tree/v0.5.5 获取。
 
 - models/zh.tzf (77e634e6b16298862169df056b9f279dc9d4fd13f982eccc4f690c86a35e1bdd)
   https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/zh.tzf.gz
