@@ -2634,6 +2634,7 @@ version = "0.3.0"
 dependencies = [
  "eframe",
  "egui-file-dialog",
+ "flate2",
  "libloading",
  "rubato",
  "sha2",

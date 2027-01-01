@@ -489,7 +489,8 @@ impl eframe::App for App {
             self.closing = true;
         }
 
-        if self.dialog.is_none() && self.pending.is_none() && !self.closing {
+        if self.setup.is_none() && self.dialog.is_none() && self.pending.is_none() && !self.closing
+        {
             resize(ctx);
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::R)) {
                 if let Some(j) = &self.job {
@@ -593,6 +594,9 @@ impl eframe::App for App {
         if std::mem::take(&mut self.pages[self.tab].edited) {
             self.checkpoint(self.tab, 0);
         }
-        self.dialogs(ctx)
+        self.dialogs(ctx);
+        if !self.closing {
+            self.setup_dialog(ctx)
+        }
     }
 }
