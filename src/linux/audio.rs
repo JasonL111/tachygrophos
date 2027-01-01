@@ -437,7 +437,7 @@ mod tests {
         )
         .unwrap();
         let expected = text.take();
-        println!("File: {expected}");
+        println!("文件转写字符数 {}", expected.chars().count());
         assert!(!expected.is_empty());
         let bytes = std::fs::read(std::env::var("TEST_PCM").unwrap()).unwrap();
         let samples = bytes
@@ -453,9 +453,9 @@ mod tests {
         let cold = tinyasr_gui::load(Path::new(&dir)).unwrap();
         live(&cold, "zh-Hans", &emit, rx).unwrap();
         let got = text.take();
-        println!("Live: {got}");
+        println!("听写字符数 {}", got.chars().count());
         assert!(partial.get() && !got.is_empty());
         live(&model, "zh-Hans", &emit, [samples]).unwrap();
-        assert_eq!(got, text.take());
+        assert!(got == text.take(), "分块与整段识别结果不一致");
     }
 }

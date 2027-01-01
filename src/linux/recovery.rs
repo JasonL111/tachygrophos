@@ -40,15 +40,18 @@ fn replay(mut bytes: &[u8]) -> io::Result<String> {
 }
 
 impl Store {
-    pub fn open() -> io::Result<Self> {
+    pub fn directory() -> io::Result<PathBuf> {
         let root = std::env::var_os("XDG_STATE_HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
             .ok_or(io::ErrorKind::NotFound)?;
-        Self::at(root.join("tachygrophos"))
+        Ok(root.join("tachygrophos"))
     }
-    fn at(root: PathBuf) -> io::Result<Self> {
+    pub fn open() -> io::Result<Self> {
+        Self::at(Self::directory()?)
+    }
+    pub(super) fn at(root: PathBuf) -> io::Result<Self> {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -58,7 +61,7 @@ impl Store {
             .map_err(|_| io::Error::other("恢复目录已被占用，请检查其他窗口"))?;
         Ok(Self { root, _lock: lock })
     }
-    fn path(&self, i: usize) -> PathBuf {
+    pub(super) fn path(&self, i: usize) -> PathBuf {
         self.root.join(["dictation.state", "file.state"][i])
     }
     pub fn read(&self, i: usize) -> io::Result<String> {
@@ -94,14 +97,19 @@ impl Store {
     }
     pub fn clear(&self, i: usize) -> io::Result<()> {
         let path = self.path(i);
+        let mut failures = Vec::new();
         for p in [path.with_extension("new"), path] {
-            if let Err(e) = fs::remove_file(p) {
+            if let Err(e) = fs::remove_file(&p) {
                 if e.kind() != io::ErrorKind::NotFound {
-                    return Err(e);
+                    failures.push(format!("{} ({e})", p.display()));
                 }
             }
         }
-        Ok(())
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::other(failures.join("、")))
+        }
     }
 }
 #[cfg(test)]
@@ -109,7 +117,8 @@ mod tests {
     use super::*;
     #[test]
     fn recovery_after_interrupted_write() {
-        let root = std::env::temp_dir().join(format!("tachy-test-{}", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
         let s = Store::at(root.clone()).unwrap();
         assert!(Store::at(root.clone()).is_err());
         s.write(0, 0, "今天").unwrap();

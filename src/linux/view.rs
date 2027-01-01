@@ -146,7 +146,7 @@ impl App {
             );
         }
         if a.clicked() {
-            if self.job.is_some() || self.pages.iter().any(|p| p.dirty && !p.text.is_empty()) {
+            if self.needs_close_prompt() {
                 self.closing = true;
             } else {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Close)
@@ -241,6 +241,29 @@ impl App {
                 Color32::from_gray(90)
             },
         );
+        if ui.max_rect().height() >= 285. {
+            let status = if self.store.is_none() {
+                "本窗口未启用异常恢复"
+            } else if matches!(self.pages[self.tab].recovery, Recovery::Unreadable(_)) {
+                "此页暂停自动保存"
+            } else {
+                "未导出的文字将以明文保存在本机"
+            };
+            let rect = p.text(
+                center + vec2(0., 130.),
+                Align2::CENTER_CENTER,
+                status,
+                FontId::proportional(13.),
+                ui.visuals().text_color(),
+            );
+            if let Some(store) = &self.store {
+                ui.interact(rect, Id::new("recovery-path"), Sense::hover())
+                    .on_hover_text(format!(
+                        "{} · 用 --no-recovery 启动可关闭",
+                        store.path(self.tab).display()
+                    ));
+            }
+        }
         let b = Rect::from_center_size(center + vec2(0., 87.), vec2(152., 44.));
         if ui
             .put(
@@ -457,11 +480,11 @@ impl App {
 }
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        if self.approved {
+            return;
+        }
         self.poll(ctx);
-        if !self.approved
-            && ctx.input(|i| i.viewport().close_requested())
-            && (self.job.is_some() || self.pages.iter().any(|p| p.dirty && !p.text.is_empty()))
-        {
+        if ctx.input(|i| i.viewport().close_requested()) && self.needs_close_prompt() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.closing = true;
         }
@@ -515,6 +538,27 @@ impl eframe::App for App {
                         if dark { Color32::LIGHT_RED } else { RED },
                         &self.recovery_error,
                     );
+                }
+                for i in 0..2 {
+                    let color = if dark { Color32::LIGHT_RED } else { RED };
+                    match &self.pages[i].recovery {
+                        Recovery::Active => {}
+                        Recovery::Unreadable(msg) => {
+                            ui.colored_label(color, msg);
+                        }
+                        Recovery::WriteError(msg) => {
+                            ui.colored_label(color, msg);
+                            if ui.small_button("重试保存恢复副本").clicked() {
+                                self.checkpoint(i, 0)
+                            }
+                        }
+                        Recovery::Cleanup(msg) => {
+                            ui.colored_label(color, msg);
+                            if ui.small_button("重试清理").clicked() && self.cleanup(i) {
+                                self.notify(ctx, "本地恢复副本已清除")
+                            }
+                        }
+                    }
                 }
                 if !self.error.is_empty() {
                     ui.horizontal_wrapped(|ui| {

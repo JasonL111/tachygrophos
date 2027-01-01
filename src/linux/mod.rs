@@ -1,4 +1,5 @@
 mod audio;
+mod export;
 mod recovery;
 mod view;
 use audio::Update;
@@ -99,8 +100,13 @@ pub fn run() -> eframe::Result {
                 app.error =
                     "Install a Chinese font (Noto Sans CJK) and fontconfig, then restart.".into()
             }
-            app.restore(ctx);
-            if let Some(p) = std::env::args_os().nth(1) {
+            let mut args = std::env::args_os().skip(1).peekable();
+            if args.peek().is_some_and(|s| s == "--no-recovery") {
+                args.next();
+            } else {
+                app.restore(ctx);
+            }
+            if let Some(p) = args.next() {
                 app.request(ctx, Some(p.into()))
             }
             Ok(Box::new(app))
@@ -109,7 +115,16 @@ pub fn run() -> eframe::Result {
 }
 
 #[derive(Default)]
+enum Recovery {
+    #[default]
+    Active,
+    Unreadable(String),
+    WriteError(String),
+    Cleanup(String),
+}
+#[derive(Default)]
 struct Page {
+    recovery: Recovery,
     text: String,
     source: String,
     dirty: bool,
@@ -142,45 +157,117 @@ struct App {
 }
 impl App {
     fn restore(&mut self, ctx: &Context) {
-        let result = (|| -> std::io::Result<()> {
-            let store = recovery::Store::open()?;
-            for (i, page) in self.pages.iter_mut().enumerate() {
-                page.text = store.read(i)?;
-                if !page.text.is_empty() {
-                    page.dirty = true;
-                    page.chars = page.text.chars().count();
-                    if i == 1 {
-                        page.source = "恢复的文件转写".into()
-                    }
-                }
-            }
-            self.store = Some(store);
-            Ok(())
-        })();
-        if let Err(e) = result {
-            self.recovery_error = format!("无法启用异常恢复 · {e}")
+        match recovery::Store::open() {
+            Ok(store) => self.restore_pages(store),
+            Err(e) => self.recovery_error = format!("无法启用异常恢复 · {e}"),
         }
         if let Some(i) = self.pages.iter().position(|p| p.dirty) {
             self.tab = i;
             self.notify(ctx, "已恢复未导出的文字，请核对末句");
         }
     }
-    fn checkpoint(&mut self, i: usize, keep: usize) {
-        if let Some(store) = &self.store {
-            let page = &self.pages[i];
-            let result = if !page.dirty {
-                store.clear(i)
-            } else {
-                let mut tail = page.text[keep..].to_owned();
-                if self.tab == i {
-                    tail.push_str(&self.draft)
+    fn restore_pages(&mut self, store: recovery::Store) {
+        for (i, page) in self.pages.iter_mut().enumerate() {
+            match store.read(i) {
+                Ok(text) if !text.is_empty() => {
+                    page.chars = text.chars().count();
+                    page.text = text;
+                    page.dirty = true;
+                    if i == 1 {
+                        page.source = "恢复的文件转写".into()
+                    }
                 }
-                store.write(i, keep, &tail)
-            };
-            if let Err(e) = result {
-                self.recovery_error = format!("恢复文件写入失败 · {e}");
+                Ok(_) => {}
+                Err(e) => {
+                    page.recovery = Recovery::Unreadable(format!(
+                        "{} 无法恢复，原副本受保护，此页暂停自动保存 ({e})",
+                        store.path(i).display()
+                    ))
+                }
             }
         }
+        self.store = Some(store);
+    }
+    fn needs_close_prompt(&self) -> bool {
+        self.job.is_some()
+            || self.pages.iter().any(|p| {
+                (p.dirty && !p.text.is_empty())
+                    || matches!(p.recovery, Recovery::Cleanup(_) | Recovery::WriteError(_))
+            })
+    }
+    fn checkpoint(&mut self, i: usize, keep: usize) {
+        let Some(store) = &self.store else { return };
+        let page = &mut self.pages[i];
+        if matches!(page.recovery, Recovery::Unreadable(_)) {
+            return;
+        }
+        // A failed append or a previous export invalidates the old byte offset.
+        let keep = if matches!(page.recovery, Recovery::Active) {
+            keep
+        } else {
+            0
+        };
+        let mut tail = page.text[keep..].to_owned();
+        if self.tab == i {
+            tail.push_str(&self.draft)
+        }
+        page.recovery = match store.write(i, keep, &tail) {
+            Ok(()) => Recovery::Active,
+            Err(e) => Recovery::WriteError(format!(
+                "{} 写入失败，磁盘可能保留旧副本 ({e})",
+                store.path(i).display()
+            )),
+        };
+    }
+    fn cleanup(&mut self, i: usize) -> bool {
+        let Some(store) = &self.store else {
+            return true;
+        };
+        let page = &mut self.pages[i];
+        // Never erase a previous session we couldn't read.
+        if matches!(page.recovery, Recovery::Unreadable(_)) {
+            return true;
+        }
+        match store.clear(i) {
+            Ok(()) => {
+                page.recovery = Recovery::Active;
+                true
+            }
+            Err(e) => {
+                page.recovery =
+                    Recovery::Cleanup(format!("本地副本未清除，重启后可能重新出现 · {e}"));
+                false
+            }
+        }
+    }
+    fn discard(&mut self) -> bool {
+        // Always attempt both pages, even if the first one fails.
+        let first = self.cleanup(0);
+        let second = self.cleanup(1);
+        first && second
+    }
+    fn save_txt(&mut self, path: &std::path::Path) -> std::io::Result<&'static str> {
+        let i = self.tab;
+        if let Ok(root) = recovery::Store::directory().and_then(std::fs::canonicalize) {
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(std::path::Path::new("."));
+            if parent.canonicalize()? == root {
+                return Err(std::io::Error::other("请将 TXT 导出到恢复目录以外的位置"));
+            }
+        }
+        export::save(path, &self.pages[i].text)?;
+        self.pages[i].dirty = false;
+        Ok(if self.store.is_none() {
+            "TXT 已保存，本窗口未启用恢复"
+        } else if matches!(self.pages[i].recovery, Recovery::Unreadable(_)) {
+            "TXT 已保存，未改动无法读取的副本"
+        } else if self.cleanup(i) {
+            "TXT 已保存，本地恢复副本已清除"
+        } else {
+            "TXT 已保存，请重试清理本地副本"
+        })
     }
     fn notify(&mut self, ctx: &Context, s: &str) {
         self.toast = Some((s.into(), Instant::now() + Duration::from_secs(2)));
@@ -365,12 +452,8 @@ impl App {
                 let save = *save;
                 self.dialog = None;
                 if save {
-                    match std::fs::write(path, &self.pages[self.tab].text) {
-                        Ok(()) => {
-                            self.pages[self.tab].dirty = false;
-                            self.checkpoint(self.tab, 0);
-                            self.notify(ctx, "已保存文本")
-                        }
+                    match self.save_txt(&path) {
+                        Ok(msg) => self.notify(ctx, msg),
                         Err(e) => self.error = e.to_string(),
                     }
                 } else {
@@ -384,6 +467,20 @@ impl App {
             let response = Modal::new(Id::new("exit")).show(ctx, |ui| {
                 ui.heading("关闭 TinyASR？");
                 ui.label("正在进行的转写会停止，未导出的文字会丢失。");
+                if self
+                    .pages
+                    .iter()
+                    .any(|p| matches!(p.recovery, Recovery::Cleanup(_)))
+                {
+                    ui.label("仍有本地副本未清除，关闭时会重试。");
+                }
+                if self
+                    .pages
+                    .iter()
+                    .any(|p| matches!(p.recovery, Recovery::Unreadable(_)))
+                {
+                    ui.label("无法读取的旧副本会保留。");
+                }
                 ui.horizontal(|ui| {
                     if ui.button("取消").clicked() {
                         self.closing = false;
@@ -395,14 +492,9 @@ impl App {
                         )
                         .clicked()
                     {
-                        if let Some(store) = &self.store {
-                            for i in 0..2 {
-                                if let Err(e) = store.clear(i) {
-                                    self.recovery_error = format!("无法清除恢复文件 · {e}");
-                                    self.closing = false;
-                                    return;
-                                }
-                            }
+                        if !self.discard() {
+                            self.closing = false;
+                            return;
                         }
                         self.approved = true;
                         ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -477,5 +569,122 @@ mod stress {
         assert!(app.draft.is_empty());
         assert_eq!(app.pages[0].chars, 100_002);
         assert_eq!(app.pages[0].text, "文字".repeat(50_000) + "定稿");
+    }
+}
+
+#[cfg(test)]
+mod privacy {
+    use super::*;
+    use std::fs;
+    fn open(root: &std::path::Path) -> App {
+        let mut app = App::default();
+        app.restore_pages(recovery::Store::at(root.to_owned()).unwrap());
+        app
+    }
+    #[test]
+    fn partial_restore_keeps_lock_and_protects_unreadable_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let store = recovery::Store::at(root.clone()).unwrap();
+        store.write(0, 0, "draft").unwrap();
+        let bad = store.path(1);
+        store.write(1, 0, "other").unwrap();
+        let mut broken = fs::read(&bad).unwrap();
+        broken[0] = 1;
+        fs::write(&bad, &broken).unwrap();
+        drop(store);
+        let mut app = open(&root);
+        assert!(app.pages[0].dirty && matches!(app.pages[1].recovery, Recovery::Unreadable(_)));
+        assert!(recovery::Store::at(root.clone()).is_err());
+        app.pages[1].text = "replacement".into();
+        app.checkpoint(1, 0);
+        app.save_txt(&dir.path().join("export.txt")).unwrap();
+        assert!(!root.join("dictation.state").exists());
+        assert!(app.discard());
+        assert!(fs::read(&bad).unwrap() == broken);
+        drop(app);
+        assert!(open(&root).pages[0].text.is_empty());
+    }
+    #[test]
+    fn export_preserves_pending_cleanup_until_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let mut app = open(&root);
+        app.pages[0].text = "private".into();
+        app.pages[0].dirty = true;
+        app.checkpoint(0, 0);
+        let tmp = root.join("dictation.new");
+        fs::create_dir(&tmp).unwrap();
+        let dst = dir.path().join("out.txt");
+        assert!(app.save_txt(&dst).unwrap().contains("重试"));
+        assert!(fs::read_to_string(dst).unwrap() == "private");
+        assert!(!root.join("dictation.state").exists());
+        assert!(!app.pages[0].dirty && app.needs_close_prompt());
+        assert!(
+            matches!(&app.pages[0].recovery,Recovery::Cleanup(msg) if msg.contains("dictation.new"))
+        );
+        fs::remove_dir(tmp).unwrap();
+        assert!(app.cleanup(0));
+        assert!(!app.needs_close_prompt());
+        drop(app);
+        assert!(open(&root).pages[0].text.is_empty());
+    }
+    #[test]
+    fn failed_state_removal_blocks_silent_close_and_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let mut app = open(&root);
+        app.pages[0].text = "draft".into();
+        app.pages[0].dirty = true;
+        app.checkpoint(0, 0);
+        let state = root.join("dictation.state");
+        // Block deletion with a directory even when tests run as root.
+        let saved = root.join("saved");
+        fs::rename(&state, &saved).unwrap();
+        fs::create_dir(&state).unwrap();
+        app.save_txt(&dir.path().join("out.txt")).unwrap();
+        assert!(app.needs_close_prompt());
+        assert!(!app.discard());
+        fs::remove_dir(&state).unwrap();
+        fs::rename(saved, &state).unwrap();
+        assert!(app.discard());
+        drop(app);
+        assert!(open(&root).pages[0].text.is_empty());
+    }
+    #[test]
+    fn discard_tries_both_paths_and_both_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let mut app = open(&root);
+        for s in ["dictation.new", "dictation.state"] {
+            fs::create_dir(root.join(s)).unwrap()
+        }
+        app.store
+            .as_ref()
+            .unwrap()
+            .write(1, 0, "temporary")
+            .unwrap();
+        assert!(!app.discard());
+        assert!(
+            matches!(&app.pages[0].recovery,Recovery::Cleanup(msg) if msg.contains("dictation.new")&&msg.contains("dictation.state"))
+        );
+        assert!(!root.join("file.state").exists());
+        for s in ["dictation.new", "dictation.state"] {
+            fs::remove_dir(root.join(s)).unwrap()
+        }
+        assert!(app.discard());
+    }
+    #[test]
+    fn unlocked_window_cannot_clear_another_windows_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let store = recovery::Store::at(root.clone()).unwrap();
+        store.write(0, 0, "first").unwrap();
+        assert!(recovery::Store::at(root).is_err());
+        let mut other = App::default();
+        other.pages[0].text = "second".into();
+        other.save_txt(&dir.path().join("other.txt")).unwrap();
+        assert!(other.discard());
+        assert!(store.read(0).unwrap() == "first");
     }
 }
