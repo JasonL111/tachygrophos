@@ -318,7 +318,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(format!(
                     "{} 字",
-                    self.pages[self.tab].text.chars().count() + self.draft.chars().count()
+                    self.pages[self.tab].chars + self.draft.chars().count()
                 ));
             });
         });
@@ -349,11 +349,14 @@ impl App {
                                     "等待语音…"
                                 });
                             } else {
+                                if page.preview().len() < page.text.len() {
+                                    ui.label("正在显示最近的文字，停止后可查看全文");
+                                }
                                 let mut job = egui::text::LayoutJob::default();
                                 for (s, color) in [
-                                    (&page.text, ui.visuals().text_color()),
+                                    (page.preview(), ui.visuals().text_color()),
                                     (
-                                        &self.draft,
+                                        self.draft.as_str(),
                                         if ui.visuals().dark_mode {
                                             Color32::LIGHT_BLUE
                                         } else {
@@ -386,7 +389,9 @@ impl App {
                                 )
                                 .changed()
                             {
-                                page.dirty = true
+                                page.edited = true;
+                                page.dirty = true;
+                                page.chars = page.text.chars().count();
                             }
                         }
                     });
@@ -505,6 +510,12 @@ impl eframe::App for App {
                 Color32::from_gray(246)
             }))
             .show(ctx, |ui| {
+                if !self.recovery_error.is_empty() {
+                    ui.colored_label(
+                        if dark { Color32::LIGHT_RED } else { RED },
+                        &self.recovery_error,
+                    );
+                }
                 if !self.error.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         ui.colored_label(if dark { Color32::LIGHT_RED } else { RED }, &self.error);
@@ -534,6 +545,9 @@ impl eframe::App for App {
                             });
                     });
             }
+        }
+        if std::mem::take(&mut self.pages[self.tab].edited) {
+            self.checkpoint(self.tab, 0);
         }
         self.dialogs(ctx)
     }

@@ -8,17 +8,29 @@ use std::{
 };
 use symphonia::core::{audio::SampleBuffer, errors::Error, io::MediaSourceStream, probe::Hint};
 use tinyasr::{Event, Models, Session, Transcription};
-use tinyasr_gui::append;
 
 #[derive(Debug)]
 pub enum Update {
     Ready,
     Tick(usize, f32),
-    Text(String, String),
+    Commit(String),
+    Draft(String),
+    Replace(String),
     Done(Result<(), String>),
 }
 pub type Notify<'a> = &'a dyn Fn(Update);
 
+// Join across commit boundaries without keeping a second transcript.
+fn segment(words: Vec<tinyasr::Word>, prior: bool) -> String {
+    let mut text = String::new();
+    for word in words {
+        if !word.join && (prior || !text.is_empty()) {
+            text.push(' ')
+        }
+        text.push_str(&word.text)
+    }
+    text
+}
 pub fn file(
     path: &Path,
     model: &Models,
@@ -52,7 +64,7 @@ pub fn file(
     let mut converter = None;
     let mut rate = 0;
     let mut input = Vec::with_capacity(2048);
-    let mut text = String::new();
+    let mut any = false;
     let mut count = 0;
     emit(Update::Ready);
     while !stop.load(Relaxed) {
@@ -112,8 +124,9 @@ pub fn file(
                     emit(Update::Tick(count * 16000 / rate as usize, 0.))
                 }
                 for chunk in tr.by_ref() {
-                    append(&mut text, chunk);
-                    emit(Update::Text(text.clone(), String::new()))
+                    let delta = segment(chunk, any);
+                    any |= !delta.is_empty();
+                    emit(Update::Commit(delta))
                 }
             }
         }
@@ -134,75 +147,139 @@ pub fn file(
     }
     tr.finish();
     for chunk in tr {
-        append(&mut text, chunk)
+        let delta = segment(chunk, any);
+        any |= !delta.is_empty();
+        emit(Update::Commit(delta))
     }
-    if text.is_empty() {
+    if !any {
         return Err("没有检测到语音".into());
     }
-    emit(Update::Text(text, String::new()));
+
     Ok(())
 }
 
-pub fn live(
+fn live(
     model: &Models,
     lang: &str,
-    stop: &AtomicBool,
     emit: Notify,
-    mut read: impl FnMut(&mut [i16]) -> Result<bool, String>,
+    audio: impl IntoIterator<Item = Vec<i16>>,
 ) -> Result<(), String> {
     let mut session = Session::new(model, lang, Default::default())?;
-    let mut buf = [0i16; 1280];
-    let mut fixed = String::new();
-    let mut draft = String::new();
+    let mut any = false;
     let mut count = 0;
-    emit(Update::Ready);
-    loop {
-        let end = stop.load(Relaxed) || !read(&mut buf)?;
-        let events = if end {
-            session.finish()
-        } else {
-            let pcm = buf.map(|v| v as f32 / 32768.);
-            count += pcm.len();
-            emit(Update::Tick(
-                count,
-                pcm.iter().map(|v| v.abs()).fold(0., f32::max),
-            ));
-            session.push(&pcm)
-        };
+    let mut report = |events: Vec<Event>| {
         for event in events {
             match event {
                 Event::Commit(words) => {
-                    append(&mut fixed, words);
-                    draft.clear()
+                    let delta = segment(words, any);
+                    any |= !delta.is_empty();
+                    emit(Update::Commit(delta))
                 }
                 Event::Replace(words) => {
-                    fixed.clear();
-                    append(&mut fixed, words);
-                    draft.clear()
+                    let text = segment(words, false);
+                    any = !text.is_empty();
+                    emit(Update::Replace(text))
                 }
-                Event::Partial { open, tail } => {
-                    draft.clear();
-                    append(&mut draft, open);
-                    append(&mut draft, tail)
+                Event::Partial { mut open, tail } => {
+                    open.extend(tail);
+                    emit(Update::Draft(segment(open, any)))
                 }
-                Event::Eou { .. } => continue,
+                Event::Eou { .. } => {}
             }
-            emit(Update::Text(fixed.clone(), draft.clone()));
         }
-        if end {
-            break;
+    };
+    let mut pcm = Vec::new();
+    let mut peak = 0f32;
+    let mut last_tick = 0;
+    for samples in audio {
+        pcm.clear();
+        pcm.extend(samples.iter().map(|&v| v as f32 / 32768.));
+        count += pcm.len();
+        peak = pcm.iter().map(|v| v.abs()).fold(peak, f32::max);
+        if count - last_tick >= 1280 {
+            emit(Update::Tick(count, peak));
+            peak = 0.;
+            last_tick = count;
         }
+        report(session.push(&pcm));
     }
-    if fixed.is_empty() {
+    report(session.finish());
+    if !any {
         return Err("没有检测到语音，请检查麦克风".into());
     }
-    emit(Update::Text(fixed, String::new()));
+    Ok(())
+}
+
+// 30 seconds at 16 kHz mono, bounded even if inference stalls.
+const BLOCK: usize = 320;
+type Sender = std::sync::mpsc::SyncSender<Vec<i16>>;
+pub fn mic(dir: &Path, lang: &str, stop: &AtomicBool, emit: Notify) -> Result<(), String> {
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1500);
+        let (ready, opened) = std::sync::mpsc::sync_channel(1);
+        let recording = scope.spawn(move || capture(stop, tx, ready));
+        // The stream must already be reading before any model I/O begins.
+        let result = if opened.recv().is_ok() {
+            emit(Update::Ready);
+            tinyasr_gui::load(dir).and_then(|model| live(&model, lang, emit, rx.iter()))
+        } else {
+            Ok(())
+        };
+        drop(rx);
+        recording.join().map_err(|_| "录音线程异常")??;
+        result
+    })
+}
+
+// Sample the pending latency once. Repeatedly querying while draining
+// would chase newly arriving audio indefinitely.
+fn pump(
+    stop: &AtomicBool,
+    tx: Sender,
+    mut read: impl FnMut(&mut [i16]) -> Result<(), String>,
+    latency_us: impl FnOnce() -> u64,
+) -> Result<(), String> {
+    let send = |data| match tx.try_send(data) {
+        Ok(()) => Ok::<bool, String>(true),
+        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => Ok(false),
+        Err(std::sync::mpsc::TrySendError::Full(_)) => {
+            Err("识别积压超过 30 秒，已停止录音并保留已处理内容".into())
+        }
+    };
+    while !stop.load(Relaxed) {
+        let mut data = vec![0; BLOCK];
+        read(&mut data)?;
+        if !send(data)? {
+            return Ok(());
+        }
+    }
+    let delay = latency_us();
+    if delay == u64::MAX {
+        return Err("无法获取录音延迟，最后一段语音可能不完整".into());
+    }
+    let mut pending = (delay.min(2_000_000) * 16000).div_ceil(1_000_000) as usize;
+    while pending > 0 {
+        let n = pending.min(BLOCK);
+        let mut data = vec![0; n];
+        read(&mut data)?;
+        if !send(data)? {
+            break;
+        }
+        pending -= n;
+    }
+    if delay > 2_000_000 {
+        return Err("录音设备延迟超过两秒，末尾可能不完整".into());
+    }
     Ok(())
 }
 
 // PulseAudio simple API also works through pipewire-pulse. Keep the library
 // loaded until the recording stream has been freed, including on early return.
-pub fn mic(model: &Models, lang: &str, stop: &AtomicBool, emit: Notify) -> Result<(), String> {
+fn capture(
+    stop: &AtomicBool,
+    tx: Sender,
+    ready: std::sync::mpsc::SyncSender<()>,
+) -> Result<(), String> {
     use std::ffi::{c_char, c_int, c_void};
     use std::ptr::null;
     #[repr(C)]
@@ -250,6 +327,9 @@ pub fn mic(model: &Models, lang: &str, stop: &AtomicBool, emit: Notify) -> Resul
         let read = lib
             .get::<Read>(b"pa_simple_read")
             .map_err(|e| e.to_string())?;
+        let latency = lib
+            .get::<unsafe extern "C" fn(*mut c_void, *mut c_int) -> u64>(b"pa_simple_get_latency")
+            .map_err(|e| e.to_string())?;
         let mut error = 0;
         let spec = Spec {
             format: if cfg!(target_endian = "little") { 3 } else { 4 },
@@ -261,7 +341,7 @@ pub fn mic(model: &Models, lang: &str, stop: &AtomicBool, emit: Notify) -> Resul
             target: u32::MAX,
             pre: u32::MAX,
             min: u32::MAX,
-            frag: 2560,
+            frag: (BLOCK * 2) as u32,
         };
         if stop.load(Relaxed) {
             return Ok(());
@@ -283,36 +363,70 @@ pub fn mic(model: &Models, lang: &str, stop: &AtomicBool, emit: Notify) -> Resul
             ));
         }
         let stream = Stream(raw, *free);
-        live(model, lang, stop, emit, |buf| {
-            if read(
-                stream.0,
-                buf.as_mut_ptr().cast(),
-                std::mem::size_of_val(buf),
-                &mut error,
-            ) < 0
-            {
-                Err("麦克风连接中断".into())
-            } else {
-                Ok(true)
-            }
-        })
+        let _ = ready.send(());
+        pump(
+            stop,
+            tx,
+            |buf| {
+                if read(
+                    stream.0,
+                    buf.as_mut_ptr().cast(),
+                    std::mem::size_of_val(buf),
+                    &mut error,
+                ) < 0
+                {
+                    Err("麦克风连接中断".into())
+                } else {
+                    Ok(())
+                }
+            },
+            || latency(stream.0, std::ptr::null_mut()),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use std::cell::RefCell;
+    #[test]
+    fn drain_includes_short_final_fragment() {
+        let stop = AtomicBool::new(false);
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        let mut n = 0;
+        pump(
+            &stop,
+            tx,
+            |buf| {
+                for v in buf {
+                    *v = n;
+                    n += 1
+                }
+                stop.store(true, Relaxed);
+                Ok(())
+            },
+            || 25_000,
+        )
+        .unwrap();
+        assert_eq!(
+            rx.into_iter().flatten().collect::<Vec<_>>(),
+            (0..720).collect::<Vec<_>>()
+        );
+    }
     #[test]
     #[ignore = "requires MODEL_DIR, TEST_AUDIO and TEST_PCM"]
     fn speech() {
-        let model = tinyasr_gui::load(Path::new(&std::env::var("MODEL_DIR").unwrap())).unwrap();
+        let dir = std::env::var("MODEL_DIR").unwrap();
+        let model = tinyasr_gui::load(Path::new(&dir)).unwrap();
         let stop = AtomicBool::new(false);
-        let results = RefCell::new(Vec::new());
-        let emit = |e| {
-            if let Update::Text(a, b) = e {
-                results.borrow_mut().push((a, b))
-            }
+        let text = RefCell::new(String::new());
+        let partial = std::cell::Cell::new(false);
+        let emit = |e| match e {
+            Update::Commit(s) => text.borrow_mut().push_str(&s),
+            Update::Replace(s) => *text.borrow_mut() = s,
+            Update::Draft(s) if !s.is_empty() => partial.set(true),
+            _ => {}
         };
         file(
             Path::new(&std::env::var("TEST_AUDIO").unwrap()),
@@ -322,30 +436,26 @@ mod tests {
             &emit,
         )
         .unwrap();
-        let expected = results.borrow().last().unwrap().0.clone();
+        let expected = text.take();
         println!("File: {expected}");
         assert!(!expected.is_empty());
-        results.borrow_mut().clear();
         let bytes = std::fs::read(std::env::var("TEST_PCM").unwrap()).unwrap();
-        let mut samples = bytes
+        let samples = bytes
             .chunks_exact(2)
             .map(|s| i16::from_le_bytes([s[0], s[1]]))
-            .peekable();
-        live(&model, "zh-Hans", &stop, &emit, |buf| {
-            if samples.peek().is_none() {
-                return Ok(false);
-            }
-            for x in buf {
-                *x = samples.next().unwrap_or(0)
-            }
-            Ok(true)
-        })
-        .unwrap();
-        let res = results.borrow();
-        println!("Live: {:?}", res.last());
-        assert!(res.iter().any(|(_, b)| !b.is_empty()));
-        let (fixed, draft) = res.last().unwrap();
-        assert!(!fixed.is_empty() && draft.is_empty());
-        assert!(fixed.len() < 2 * expected.len());
+            .collect::<Vec<_>>();
+        // Queue everything before loading the recognizer, including a short last block.
+        let (tx, rx) = std::sync::mpsc::sync_channel(1500);
+        for chunk in samples.chunks(BLOCK) {
+            tx.try_send(chunk.to_vec()).unwrap()
+        }
+        drop(tx);
+        let cold = tinyasr_gui::load(Path::new(&dir)).unwrap();
+        live(&cold, "zh-Hans", &emit, rx).unwrap();
+        let got = text.take();
+        println!("Live: {got}");
+        assert!(partial.get() && !got.is_empty());
+        live(&model, "zh-Hans", &emit, [samples]).unwrap();
+        assert_eq!(got, text.take());
     }
 }
