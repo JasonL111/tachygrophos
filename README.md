@@ -1,6 +1,6 @@
 # TinyASR GUI 0.3 · Linux x86_64
 
-Rust + egui 桌面预览版。界面参考 GNOME HIG，使用 egui 自绘控件。支持中文简体、繁体，音频在本机处理。模型只在任务中加载。程序不保存录音。未导出的文字会保存在本机以供异常退出后恢复。
+Rust + egui 桌面预览版。界面参考 GNOME HIG，使用 egui 自绘控件。支持中文简体、繁体，音频在本机处理。模型只在任务中加载。程序不保存录音。默认在本机明文保存未导出的文字，以供异常退出后恢复。敏感听写可用 `./tinyasr-gui --no-recovery` 启动。
 
 ## 在 openSUSE 上使用
 
@@ -27,13 +27,22 @@ cd TinyASR
 
 听写和文件转写各有一份恢复文件。默认目录为 `~/.local/state/tachygrophos/`，设置了绝对路径 XDG_STATE_HOME 时使用其下的 tachygrophos 目录。文件只允许当前用户读写，文字以未加密形式存储。崩溃重启会恢复到最近一次完整写入的文字，最后一句可能还在修订。原始声音、尚未识别的部分和任务进度不会恢复。恢复针对进程异常退出，不保证断电恢复。
 
-成功导出 TXT 后清除对应页的恢复文件。仅复制文字会保留恢复文件。选择“关闭并丢弃”会清除两页恢复文件。确认替换后，新结果会覆盖该页之前的文字。只有第一个占用恢复目录的进程启用恢复，其他实例会显示提示。
+### 隐私与清理
+
+- 用 `./tinyasr-gui --no-recovery [音频路径]` 启动时，本窗口跳过草稿读取、自动保存和清理。已有草稿仍保留，正常启动后可恢复。复制全文会把临时句一起交给系统剪贴板，剪贴板管理器可能保存副本。
+- Linux 新建与覆盖 TXT 时均使用同目录私有临时文件，完整写入后替换目标。支持 Unix 权限的文件系统上，导出文件为 0600。覆盖会替换原有权限。如果共享，请只给需要的接收者授权。
+- 导出后程序尝试清理对应页的恢复副本。若提示 TXT 已保存但副本未清除，按界面路径检查权限后点击“重试清理”。未清除的文件可能会在重启后重新出现。关闭并丢弃时，两页分别清理。读取失败的旧草稿受保护，不会被自动覆盖或删除，请检查提示路径。另一个窗口无法取得锁时，该窗口不读写草稿。
+- 应用删除文件无法清除系统快照、备份或外部剪贴板历史。
 
 ## 源代码与测试
 
 在 Linux 上使用当前稳定版 Rust、C 链接器和 pkg-config，运行 cargo build --release --locked。将 models 放在 target/release/tinyasr-gui 旁。源码包保留原 Windows 文件转写实现，Android 尚未接入。
 
-测试时将 MODEL_DIR 指向解压后的模型目录，TEST_AUDIO 指向普通话音频，TEST_PCM 指向 16 kHz 单声道有符号 16 位小端裸 PCM 普通话语音，运行 cargo test --release --locked -- --include-ignored --nocapture。测试覆盖简繁体、文件解码与流式临时输出。另在 Debian X11 虚拟桌面用 PulseAudio 虚拟输入验证了麦克风、剪贴板和文本导出。没有测试实体麦克风或 Wayland。
+默认回归测试运行 `cargo test --locked`。发布前分别在 `umask 0022` 和 `umask 0077` 下运行，检查恢复失败、私有导出和模型拒绝用例。另用 `cargo audit` 检查锁定依赖的安全公告。
+
+语音测试使用合成普通话，不要提供真实会议或个人录音。设置 MODEL_DIR 指向解压模型目录，TEST_AUDIO 指向合成 WAV，TEST_PCM 指向对应的 16 kHz 单声道有符号 16 位小端裸 PCM，运行 `cargo test --release --locked -- --include-ignored`。语音测试仅报告字符数和断言结果，不打印转写原文。程序曾在 Debian X11 虚拟桌面使用 PulseAudio 虚拟输入验证麦克风、剪贴板和文本导出。未验证实体麦克风、Wayland 或 Windows 桌面交互。
+
+在仓库根目录运行 `MODEL_DIR=/path/to/models ./packaging/package-linux.sh` 生成 Linux 便携包。打包脚本核验暂存的解压模型。Linux 和 Windows 加载器均按编译时内置的 [发行清单](packaging/models.sha256) 核验传给识别引擎的字节，校验失败时拒绝加载。更换模型版本前需独立确认来源、更新清单并重新构建。摘要无法保护已被替换的应用程序本身。
 
 ## 模型与许可
 
@@ -44,8 +53,6 @@ cd TinyASR
 - models/silero_vad.onnx (f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31)
   https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz
 
-## 验证与来源
-
-设置 MODEL_DIR 指向解压后的模型目录，TEST_PCM 指向含普通话的 16 kHz 单声道有符号 16 位小端裸 PCM 文件。运行 cargo test --release --lib -- --include-ignored --nocapture 验证简繁体识别核心。此测试不覆盖 Windows 媒体解码和窗口操作。
+## 来源
 
 TinyASR v10 接口，源码取自 https://github.com/dkaraush/tinyasr 提交 caecfc07cc1ebc5cc13337642ae7641c56455a6d。上游引擎与模型按 Apache-2.0 分发，详见 vendor/tinyasr/LICENSE 或便携包的 LICENSE-TinyASR.txt。Windows Rust 绑定来自 Microsoft windows-rs，采用 MIT 或 Apache-2.0 许可。此 GUI 为独立项目。
