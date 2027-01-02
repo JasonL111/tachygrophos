@@ -3,16 +3,25 @@ on:
   push:
     tags: ['v*.*.*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to build
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  GH_REPO: ${{ github.repository }}
 
 permissions:
   contents: read
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   build:
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     strategy:
       fail-fast: false
       matrix:
@@ -20,15 +29,20 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+      # Let Git negotiate the remote object format (this repo uses SHA-256).
+      - name: Clone the public version tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git clone --depth=1 --branch "$RELEASE_TAG" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
       - name: Verify version and download the two pinned models
         shell: bash
         run: |
           set -euo pipefail
           version=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
-          test "$GITHUB_REF_NAME" = "v$version"
+          test "$RELEASE_TAG" = "v$version"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           mkdir models
           cd models
@@ -85,9 +99,14 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+      # Let Git negotiate the remote object format (this repo uses SHA-256).
+      - name: Clone the public version tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git clone --depth=1 --branch "$RELEASE_TAG" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
       - uses: actions/download-artifact@v4
         with:
           pattern: desktop-*
@@ -97,8 +116,8 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          linux="Tachygrophos-${GITHUB_REF_NAME#v}-Linux-x86_64.tar.gz"
-          windows="Tachygrophos-${GITHUB_REF_NAME#v}-Windows-x86_64.zip"
+          linux="Tachygrophos-${RELEASE_TAG#v}-Linux-x86_64.tar.gz"
+          windows="Tachygrophos-${RELEASE_TAG#v}-Windows-x86_64.zip"
           mkdir linux
           tar xzf "$linux" -C linux
           unzip -q "$windows" -d windows
@@ -115,7 +134,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
+          tag="$RELEASE_TAG"
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" --verify-tag --draft --title "Tachygrophos $tag" --generate-notes
           fi
