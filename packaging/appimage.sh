@@ -20,7 +20,10 @@ install -m755 "${CARGO_TARGET_DIR:-target}/release/tinyasr-gui" "$pixbuf/gdk-pix
 install -m644 "$MODEL_DIR"/{zh.tzf,silero_vad.onnx} "$bin/models/"
 (cd "$bin/models"; sha256sum --strict -c "$root/packaging/models.sha256")
 cp "$pixbuf"/2.10.0/loaders/*.so "$lib/loaders/"
-test -s "$lib/loaders/libpixbufloader_svg.so"
+if [[ ! -s $lib/loaders/libpixbufloader_svg.so && ! -s $lib/loaders/libpixbufloader-svg.so ]]; then
+  echo "Missing GdkPixbuf SVG loader (install librsvg2-common)" >&2
+  exit 1
+fi
 cp -a /usr/share/icons/Adwaita "$share/icons/"
 # hicolor can contain unrelated applications on a developer's desktop.
 mkdir -p "$share/icons/hicolor/scalable/apps"

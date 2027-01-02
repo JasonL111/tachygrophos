@@ -8,6 +8,10 @@ on:
         description: Existing version tag to build
         required: true
         type: string
+      windows_digest:
+        description: Optional verified sha256:… of the existing Windows draft asset for a Linux-only retry
+        required: false
+        type: string
 
 env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -26,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022]
+        os: ${{ fromJSON(inputs.windows_digest && '["ubuntu-24.04"]' || '["ubuntu-24.04","windows-2022"]') }}
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
@@ -43,6 +47,24 @@ jobs:
           version=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
           test "$RELEASE_TAG" = "v$version"
           echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      # A main-branch retry may fix packaging without moving the source tag.
+      - name: Use the dispatch commit's AppImage recipe on a manual retry
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'Linux'
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git restore --source="$GITHUB_SHA" -- packaging/appimage.sh
+
+      # Default-branch caches from manual releases are visible to version tags.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/release
+            target/x86_64-pc-windows-gnu/release
+          key: desktop-${{ runner.os }}-v1-${{ hashFiles('Cargo.lock') }}
+          restore-keys: desktop-${{ runner.os }}-v1-
 
       - name: Build, test and launch the AppImage
         if: runner.os == 'Linux'
@@ -78,7 +100,8 @@ jobs:
           install_deps() {
             sudo env NEEDRESTART_MODE=l apt-get install -y --no-install-recommends "${packages[@]}"
           }
-          install_deps || { sudo apt-get update; install_deps; }
+          sudo apt-get update
+          install_deps
           touch "$RUNNER_TEMP/gtk-ready"
           wait "$compile_pid"
           wait "$models_pid"
@@ -142,6 +165,7 @@ jobs:
       - name: Publish only the two verified packages and checksums
         env:
           GH_TOKEN: ${{ github.token }}
+          WINDOWS_DIGEST: ${{ inputs.windows_digest }}
         run: |
           set -euo pipefail
           url=$(gh release view "$RELEASE_TAG" --json apiUrl --jq .apiUrl)
@@ -151,6 +175,9 @@ jobs:
             name="Tachygrophos-${RELEASE_TAG#v}-$suffix"
             digest=$(jq -er --arg name "$name" '.assets[] | select(.name == $name and .state == "uploaded") | .digest' release.json)
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            if [[ "$suffix" == Windows* && -n "$WINDOWS_DIGEST" ]]; then
+              test "$digest" = "$WINDOWS_DIGEST"
+            fi
             printf '%s  %s\n' "${digest#sha256:}" "$name" >> SHA256SUMS
           done
           gh release upload "$RELEASE_TAG" SHA256SUMS --clobber
