@@ -6,9 +6,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/JasonL111/tachygrophos/releases/download/v0.5.0/Tachygrophos-0.5.0-Windows-x86_64.exe"><strong>下载 Windows 便携版</strong></a>
+  <a href="https://github.com/JasonL111/tachygrophos/releases/download/v0.5.1/Tachygrophos-0.5.1-Windows-x86_64.exe"><strong>下载 Windows 便携版</strong></a>
   &nbsp; · &nbsp;
-  <a href="https://github.com/JasonL111/tachygrophos/releases/download/v0.5.0/Tachygrophos-0.5.0-Linux-x86_64.AppImage"><strong>下载 Linux AppImage</strong></a>
+  <a href="https://github.com/JasonL111/tachygrophos/releases/download/v0.5.1/Tachygrophos-0.5.1-Linux-x86_64.AppImage"><strong>下载 Linux AppImage</strong></a>
 </p>
 
 <p align="center">
@@ -17,9 +17,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/JasonL111/tachygrophos/releases/tag/v0.5.0">v0.5.0 发行说明</a>
+  <a href="https://github.com/JasonL111/tachygrophos/releases/tag/v0.5.1">v0.5.1 发行说明</a>
   &nbsp; · &nbsp;
-  <a href="https://github.com/JasonL111/tachygrophos/releases/download/v0.5.0/SHA256SUMS">SHA-256 校验值</a>
+  <a href="https://github.com/JasonL111/tachygrophos/releases/download/v0.5.1/SHA256SUMS">SHA-256 校验值</a>
   &nbsp; · &nbsp;
   <a href="#从源码构建">从源码构建</a>
   &nbsp; · &nbsp;
@@ -34,11 +34,6 @@
 | --- | ---: | --- |
 | Windows x64 | 70.8 MiB | 双击 `.exe`，首次启动自动解压，之后复用缓存 |
 | Linux x86_64 | 78.1 MiB | 在文件属性中勾选“允许作为程序执行”，然后双击 `.AppImage` |
-
-> [!IMPORTANT]
-> **0.5.1 测试版默认不保存录音或转写草稿**，也不会读取或删除旧草稿。关闭前请手动导出，程序异常退出后未导出的文字无法找回。需要自动保存时，请用 `--recovery` 启动。
->
-> 上方下载链接仍指向 **v0.5.0**。该版本默认会明文保存草稿，请加 `--no-recovery` 关闭。新版测试包见 [Actions 构建记录](https://github.com/JasonL111/tachygrophos/actions/workflows/release.yml)。
 
 ### 听写、导入与导出
 
@@ -60,14 +55,14 @@
 在下载目录中运行以下命令。
 
 ```sh
-chmod +x Tachygrophos-0.5.0-Linux-x86_64.AppImage
-./Tachygrophos-0.5.0-Linux-x86_64.AppImage
+chmod +x Tachygrophos-0.5.1-Linux-x86_64.AppImage
+./Tachygrophos-0.5.1-Linux-x86_64.AppImage
 ```
 
 如果 FUSE 挂载失败，可临时解压运行。
 
 ```sh
-APPIMAGE_EXTRACT_AND_RUN=1 ./Tachygrophos-0.5.0-Linux-x86_64.AppImage
+APPIMAGE_EXTRACT_AND_RUN=1 ./Tachygrophos-0.5.1-Linux-x86_64.AppImage
 ```
 
 AppImage 在 Ubuntu 24.04 上构建，需要现代 x86_64 Linux 桌面和 X11 或 Wayland。尚未在 openSUSE 实机验证。系统库不兼容时可按下方说明从源码构建。
@@ -95,7 +90,7 @@ Windows 通过 WASAPI 使用默认麦克风。请在隐私设置中允许桌面�
 
 听写和文件转写使用 GTK 文本缓冲区。临时句修订时只更新末尾，模型要求整体修订时才重写已确认的文字。转写过程中可以向上滚动查看和选择全文，回到底部后自动跟随新文字。任务结束后可编辑全文。
 
-### 按需开启草稿恢复（0.5.1 起）
+### 按需开启草稿恢复
 
 每次启动时单独选择。要自动保存或找回上次异常退出前的草稿，请在程序名后加 `--recovery`。可在参数后接音频路径。
 
