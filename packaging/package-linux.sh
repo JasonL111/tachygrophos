@@ -5,7 +5,7 @@ set -eu
 root=$(pwd -P)
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
-app=$stage/TinyASR
+app=$stage/Tachygrophos
 mkdir -p "$app/models"
 install -m644 "$MODEL_DIR/zh.tzf" "$MODEL_DIR/silero_vad.onnx" "$app/models/"
 (cd "$app/models" && sha256sum --check --strict "$root/packaging/models.sha256")
@@ -13,4 +13,4 @@ cargo build --release --locked
 install -m755 "${CARGO_TARGET_DIR:-target}/release/tinyasr-gui" packaging/add-to-menu.sh "$app/"
 install -m644 README.md Cargo.lock packaging/tinyasr.svg packaging/models.sha256 "$app/"
 install -m644 vendor/tinyasr/LICENSE "$app/LICENSE-TinyASR.txt"
-tar -czf "${1:-Tachygrophos-0.3-Linux-x86_64.tar.gz}" -C "$stage" TinyASR
+tar -czf "${1:-Tachygrophos-0.4-Linux-x86_64.tar.gz}" -C "$stage" Tachygrophos

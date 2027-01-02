@@ -1,29 +1,36 @@
-# TinyASR GUI 0.3 · Linux x86_64
+# Tachygrophos 0.4 · Linux x86_64
 
-Rust + egui 桌面预览版。界面参考 GNOME HIG，使用 egui 自绘控件。支持中文简体、繁体，音频在本机处理。模型只在任务中加载。程序不保存录音。默认在本机明文保存未导出的文字，以供异常退出后恢复。敏感听写可用 `./tinyasr-gui --no-recovery` 启动。
+基于 TinyASR 的离线中文转写工具。Linux 版使用 Rust、GTK 4 和 Libadwaita。支持中文简体、繁体，音频在本机处理。模型只在任务中加载。程序不保存录音。默认在本机明文保存未导出的文字，以供异常退出后恢复。敏感听写可用 `./tinyasr-gui --no-recovery` 启动。
 
 ## 在 openSUSE 上使用
+
+需要 GTK 4.12+ 和 Libadwaita 1.5+。预编译包已包含两个模型，GTK 和 Libadwaita 使用系统共享库。在较新的 openSUSE 上可用以下命令安装运行依赖并启动程序。
+
+```sh
+sudo zypper install libgtk-4-1 libadwaita-1-0 libpulse0 curl
+```
 
 在下载目录中运行
 
 ```sh
-tar -xzf Tachygrophos-0.3-Linux-x86_64.tar.gz
-cd TinyASR
+tar -xzf Tachygrophos-0.4-Linux-x86_64.tar.gz
+cd Tachygrophos
 ./tinyasr-gui
 ```
 
-可选运行 ./add-to-menu.sh 添加当前用户的应用菜单入口，不需要 root。若移动解压目录，请重新运行此脚本。删除入口时，移除 ~/.local/share/applications/io.github.tinyasr.Gui.desktop 和 ~/.local/share/icons/hicolor/scalable/apps/io.github.tinyasr.Gui.svg 即可。若设置了 XDG_DATA_HOME，路径以该目录为准。
+可选运行 ./add-to-menu.sh 添加当前用户的应用菜单入口，不需要 root。若移动解压目录，请重新运行此脚本。删除入口时，移除 ~/.local/share/applications/io.github.JasonL111.Tachygrophos.desktop 和 ~/.local/share/icons/hicolor/scalable/apps/io.github.JasonL111.Tachygrophos.svg 即可。若设置了 XDG_DATA_HOME，路径以该目录为准。
 
-- 听写时，点击“开始听写”或按 Ctrl+R，等到“正在听写”和红色电平表出现后再说话。浅蓝色或蓝色为临时文字，停顿时模型会修订。再次按 Ctrl+R 或点击“停止听写”结束。使用系统默认麦克风，无全局按键监听。
+- 窗口较宽时从标题栏切换听写和音频文件，窄窗口使用底部导航。Ctrl+1 和 Ctrl+2 切换页面，F10 打开主菜单，可查看模型位置、隐私说明和键盘快捷键。
+- 听写时，点击“开始听写”或按 Ctrl+R，等到“正在听写”和红色电平表出现后再说话。带下划线的部分是临时文字，停顿时模型会修订。再次按 Ctrl+R 或点击“停止听写”结束。使用系统默认麦克风，无全局按键监听。
 - 导入时，选择“音频文件”或按 Ctrl+O，也可以拖入单个本地文件。支持 PCM WAV、MP3、FLAC、AAC 编码 M4A 和 Ogg Vorbis。格式取决于内部编码。不包含 Opus 解码。也可用 ./tinyasr-gui /path/to/audio.mp3 打开。
-- 两页各保留一份结果。转写结束后可以编辑，复制全文或用 Ctrl+S 导出 UTF-8 TXT。取消文件任务时已显示的部分结果可保留。请核对数字和人名。
-- 预编译包面向现代 x86_64 Linux 桌面，需 glibc 2.35 以上、OpenGL、X11 或 Wayland、fontconfig 和中文字体（如 Noto Sans CJK）。默认输入由 PulseAudio 或 PipeWire 的 PulseAudio 兼容服务提供，需 libpulse-simple.so.0。无需 FFmpeg。未在 openSUSE 实机验证。若需排查字体，可运行 fc-match 'sans-serif:lang=zh-cn:charset=4e2d'。如系统版本太旧，请本地编译。
+- 两页各保留一份结果。转写结束后可以编辑，用 Ctrl+Shift+C 复制全文或用 Ctrl+S 导出 UTF-8 TXT。取消文件任务时已显示的部分结果可保留。请核对数字和人名。
+- 预编译包面向现代 x86_64 Linux 桌面，需 X11 或 Wayland 和中文字体（如 Noto Sans CJK）。默认输入由 PulseAudio 或 PipeWire 的 PulseAudio 兼容服务提供，需 libpulse-simple.so.0。无需 FFmpeg。未在 openSUSE 实机验证。若需排查字体，可运行 fc-match 'sans-serif:lang=zh-cn:charset=4e2d'。若二进制与本机系统库不兼容，请在满足上述版本要求的环境本地编译。
 
-## 0.3 录音和异常恢复
+## 录音和异常恢复
 
 点击听写后先打开麦克风，独立线程以 20 毫秒为单位采集音频，后台加载模型。系统打开设备前的声音无法获取。内存队列最多容纳约 30 秒的待处理音频，识别跟不上且队列已满时会停止采集并提示。点击停止后，按 PulseAudio 报告的延迟补读剩余音频（上限两秒），处理完队列再定稿。设备无法报告延迟或延迟超过上限时会提示。
 
-听写和文件转写只向界面传递追加文字和当前临时句。处理期间界面显示最近约 8 KiB 正文和临时句，复制仍包含全文。任务结束后可查看并编辑全文。
+听写和文件转写使用 GTK 文本缓冲区。临时句修订时只更新末尾，模型要求整体修订时才重写已确认的文字。转写过程中可以向上滚动查看和选择全文，回到底部后自动跟随新文字。任务结束后可编辑全文。
 
 听写和文件转写各有一份恢复文件。默认目录为 `~/.local/state/tachygrophos/`，设置了绝对路径 XDG_STATE_HOME 时使用其下的 tachygrophos 目录。文件只允许当前用户读写，文字以未加密形式存储。崩溃重启会恢复到最近一次完整写入的文字，最后一句可能还在修订。原始声音、尚未识别的部分和任务进度不会恢复。恢复针对进程异常退出，不保证断电恢复。
 
@@ -36,9 +43,11 @@ cd TinyASR
 
 ## 源代码与测试
 
-在 Linux 上安装 Rust stable、C 链接器和 pkg-config 后，从仓库根目录执行
+需要 Rust stable、C 链接器、pkg-config、GTK 4 和 Libadwaita 开发包，以及 GLib 的 glib-compile-resources。openSUSE 安装构建依赖后，从仓库根目录执行
 
 ```sh
+sudo zypper install gcc 'pkgconfig(gtk4) >= 4.12' 'pkgconfig(libadwaita-1) >= 1.5' glib2-devel curl
+pkg-config --modversion gtk4 libadwaita-1
 cargo build --release --locked
 ./target/release/tinyasr-gui
 ```
@@ -51,7 +60,7 @@ cargo build --release --locked
 
 默认回归测试运行 `cargo test --locked`。发布前分别在 `umask 0022` 和 `umask 0077` 下运行，检查恢复失败、私有导出和模型拒绝用例。另用 `cargo audit` 检查锁定依赖的安全公告。
 
-语音测试使用合成普通话，不要提供真实会议或个人录音。设置 MODEL_DIR 指向解压模型目录，TEST_AUDIO 指向合成 WAV，TEST_PCM 指向对应的 16 kHz 单声道有符号 16 位小端裸 PCM，运行 `cargo test --release --locked -- --include-ignored`。语音测试仅报告字符数和断言结果，不打印转写原文。程序曾在 Debian X11 虚拟桌面使用 PulseAudio 虚拟输入验证麦克风、剪贴板和文本导出。未验证实体麦克风、Wayland 或 Windows 桌面交互。
+完整测试还包括 GTK 文本缓冲区测试，需要可用的图形会话（也可使用 Xvfb）。语音测试使用合成普通话，不要提供真实会议或个人录音。设置 MODEL_DIR 指向解压模型目录，TEST_AUDIO 指向合成 WAV，TEST_PCM 指向对应的 16 kHz 单声道有符号 16 位小端裸 PCM，运行 `cargo test --release --locked -- --include-ignored`。语音测试仅报告字符数和断言结果，不打印转写原文。程序曾在 Debian X11 虚拟桌面使用 PulseAudio 虚拟输入验证麦克风、剪贴板和文本导出。未验证实体麦克风、Wayland 或 Windows 桌面交互。
 
 在仓库根目录运行 `MODEL_DIR=/path/to/models ./packaging/package-linux.sh` 生成 Linux 便携包。打包脚本核验暂存的解压模型。Linux 和 Windows 加载器均按编译时内置的 [发行清单](packaging/models.sha256) 核验传给识别引擎的字节，校验失败时拒绝加载。更换模型版本前需独立确认来源、更新清单并重新构建。摘要无法保护已被替换的应用程序本身。
 

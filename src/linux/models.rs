@@ -8,7 +8,7 @@ use std::{
 
 const FILES: [(&str, u64); 2] = [("silero_vad.onnx", 4 << 20), ("zh.tzf", 64 << 20)];
 
-fn user_dir() -> Option<PathBuf> {
+pub(super) fn user_dir() -> Option<PathBuf> {
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -88,99 +88,9 @@ fn install(
     Ok(())
 }
 
-#[derive(Default)]
-pub(super) struct Setup {
-    pub file: Option<PathBuf>,
-    rx: Option<Receiver<Result<(), String>>>,
-    error: String,
-}
-impl Setup {
-    pub fn new(file: Option<PathBuf>) -> Self {
-        Self {
-            file,
-            ..Default::default()
-        }
-    }
-    fn begin(&mut self, ctx: Context, dir: PathBuf) {
-        let (tx, rx) = mpsc::channel();
-        self.rx = Some(rx);
-        self.error.clear();
-        std::thread::spawn(move || {
-            let _ = tx.send(install(&dir, download));
-            ctx.request_repaint();
-        });
-    }
-}
-impl App {
-    pub(super) fn setup_dialog(&mut self, ctx: &Context) {
-        let Some(setup) = &mut self.setup else { return };
-        let mut ready = false;
-        let mut dismiss = false;
-        if let Some(rx) = &setup.rx {
-            match rx.try_recv() {
-                Ok(Ok(())) => ready = true,
-                Ok(Err(e)) => {
-                    setup.error = e;
-                    setup.rx = None
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    setup.error = "安装中断，请重试".into();
-                    setup.rx = None
-                }
-                Err(mpsc::TryRecvError::Empty) => {}
-            }
-        }
-        let result = Modal::new(Id::new("models")).show(ctx, |ui| {
-            ui.set_max_width(414.);
-            ui.heading("安装中文语音模型");
-            ui.label(concat!(
-                "首次使用需要 zh.tzf 和 silero_vad.onnx。点击下载后将从 ",
-                "Hugging Face 获取约 37.4 MiB 的模型，校验通过后即可离线使用。"
-            ));
-            let dir = user_dir();
-            if let Some(path) = &dir {
-                ui.label(format!("安装目录  {}", path.display()));
-            }
-            ui.label(concat!(
-                "离线安装可将两个解压后的文件放在程序旁的 models 文件夹，",
-                "或通过 MODEL_DIR 指定目录。"
-            ));
-            if !setup.error.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, &setup.error);
-            }
-            if setup.rx.is_some() {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("正在下载并校验模型…");
-                });
-            } else {
-                ui.horizontal(|ui| {
-                    if let Some(dir) = dir {
-                        if ui.button("下载并安装").clicked() {
-                            setup.begin(ctx.clone(), dir)
-                        }
-                    }
-                    if ui.button("重新检测").clicked() {
-                        ready = locate().is_some();
-                        if !ready {
-                            setup.error = "未找到完整的两个模型文件。".into()
-                        }
-                    }
-                    dismiss = ui.button("稍后").clicked();
-                });
-            }
-        });
-        if ready {
-            let file = self.setup.take().unwrap().file;
-            if file.is_some() {
-                self.request(ctx, file)
-            } else {
-                self.notify(ctx, "模型已就绪，可以开始听写")
-            }
-        } else if dismiss || (result.should_close() && setup.rx.is_none()) {
-            self.setup = None
-        }
-    }
+pub(super) fn install_default() -> Result<(), String> {
+    let dir = user_dir().ok_or("找不到用户数据目录，请设置 XDG_DATA_HOME")?;
+    install(&dir, download)
 }
 
 #[cfg(test)]

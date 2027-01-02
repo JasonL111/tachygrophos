@@ -1,0 +1,5 @@
+<gresources>
+  <gresource prefix="/io/github/JasonL111/Tachygrophos/icons/scalable/apps">
+    <file alias="io.github.JasonL111.Tachygrophos.svg">tinyasr.svg</file>
+  </gresource>
+</gresources>
