@@ -117,7 +117,44 @@ fn margins(w: &impl IsA<gtk::Widget>, v: i32, h: i32) {
     w.set_margin_top(v);
     w.set_margin_bottom(v)
 }
+const DRAFT_OPACITY: f32 = 0.6;
+
+fn text_color(editor: &gtk::TextView, opacity: f32) -> gdk::RGBA {
+    let mut color = editor.color();
+    color.set_alpha(color.alpha() * opacity);
+    color
+}
+
 impl Pane {
+    // Each commit owns a short-lived tag so adjacent commits can animate
+    // independently. GTK tracks its range even if the next draft changes.
+    fn fade_commit(&self, start: i32) {
+        if start >= self.buffer.char_count() {
+            return;
+        }
+        let tag = gtk::TextTag::new(None);
+        let table = self.buffer.tag_table();
+        table.add(&tag);
+        tag.set_foreground_rgba(Some(&text_color(&self.editor, DRAFT_OPACITY)));
+        self.buffer.apply_tag(
+            &tag,
+            &self.buffer.iter_at_offset(start),
+            &self.buffer.end_iter(),
+        );
+        let target = adw::CallbackAnimationTarget::new(glib::clone!(
+            #[weak(rename_to = editor)]
+            self.editor,
+            #[strong]
+            tag,
+            move |opacity| tag.set_foreground_rgba(Some(&text_color(&editor, opacity as f32)))
+        ));
+        // Libadwaita skips to the end when system animations are disabled.
+        let animation =
+            adw::TimedAnimation::new(&self.editor, DRAFT_OPACITY.into(), 1., 180, target);
+        animation.connect_done(move |_| table.remove(&tag));
+        animation.play();
+    }
+
     pub(super) fn new(file: bool, recovery: bool) -> Self {
         let root = gtk::Stack::builder()
             .transition_type(gtk::StackTransitionType::Crossfade)
@@ -186,10 +223,7 @@ impl Pane {
             "听写文本"
         })]);
         let buffer = editor.buffer();
-        let provisional = gtk::TextTag::builder()
-            .name("draft")
-            .underline(gtk::pango::Underline::Single)
-            .build();
+        let provisional = gtk::TextTag::builder().name("draft").build();
         buffer.tag_table().add(&provisional);
         let scroller = gtk::ScrolledWindow::builder()
             .vexpand(true)
@@ -358,8 +392,21 @@ impl Pane {
         }
         if transition || self.revision.get() != Some(page.revision) {
             self.revision.set(Some(page.revision));
+            let old = self.fixed.get();
+            let had_draft = self.buffer.char_count() > old && !self.file;
             if !busy {
-                self.buffer.set_text(&page.text);
+                // Stopping can commit the last draft in the same poll as Done.
+                if !transition
+                    || had_draft
+                    || old == 0
+                    || self.fixed_bytes.get() != page.text.len()
+                    || self.replacements.get() != page.replacements
+                {
+                    self.buffer.set_text(&page.text);
+                    if transition && had_draft {
+                        self.fade_commit(old);
+                    }
+                }
                 self.buffer.place_cursor(&self.buffer.start_iter());
             } else if let Some(job) = job {
                 if self.replacements.replace(page.replacements) != page.replacements || transition {
@@ -371,14 +418,17 @@ impl Pane {
                     // Only replace the uncertain suffix. Keep the rest scrollable and selectable.
                     let adj = self.scroller.vadjustment();
                     let follow = adj.value() + adj.page_size() >= adj.upper() - 24.;
-                    let old = self.fixed.get();
-                    let mut from = self.buffer.iter_at_offset(old);
+                    let offset = self.fixed.get();
+                    let mut from = self.buffer.iter_at_offset(offset);
                     self.buffer.delete(&mut from, &mut self.buffer.end_iter());
                     let delta = &page.text[self.fixed_bytes.replace(page.text.len())..];
                     self.buffer.insert(&mut self.buffer.end_iter(), delta);
                     self.fixed.set(self.buffer.char_count());
+                    if had_draft && !transition {
+                        self.fade_commit(old);
+                    }
                     self.provisional
-                        .set_foreground_rgba(Some(&self.waiting.color()));
+                        .set_foreground_rgba(Some(&text_color(&self.editor, DRAFT_OPACITY)));
                     self.buffer.insert_with_tags(
                         &mut self.buffer.end_iter(),
                         draft,
@@ -403,6 +453,11 @@ mod tests {
     fn live_buffer_tracks_unicode_commits_replacements_and_final_text() {
         adw::init().unwrap();
         let pane = Pane::new(false, false);
+        let window = gtk::Window::builder().child(&pane.root).build();
+        let settings = window.settings();
+        let original = settings.is_gtk_enable_animations();
+        settings.set_gtk_enable_animations(true);
+        window.present();
         let (tx, rx) = mpsc::channel();
         let mut state = App {
             job: Some(Job {
@@ -425,10 +480,35 @@ mod tests {
         };
         check(Update::Commit("今天".into()), "今天");
         check(Update::Draft("好".into()), "今天好");
+        assert!(!pane.provisional.is_underline_set());
+        assert!(!pane.buffer.start_iter().has_tag(&pane.provisional));
+        assert!(pane.buffer.iter_at_offset(2).has_tag(&pane.provisional));
+        let draft = pane.provisional.foreground_rgba().unwrap();
+        let normal = pane.editor.color();
+        assert_eq!(
+            (draft.red(), draft.green(), draft.blue()),
+            (normal.red(), normal.green(), normal.blue())
+        );
+        assert!((draft.alpha() - normal.alpha() * 0.6).abs() < 0.001);
         check(Update::Draft("真好".into()), "今天真好");
         check(Update::Commit("真好".into()), "今天真好");
+        assert!(pane.buffer.start_iter().tags().is_empty());
+        let tags = pane.buffer.iter_at_offset(2).tags();
+        assert_eq!(tags.len(), 1);
+        assert_ne!(tags[0], pane.provisional);
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while pane.buffer.tag_table().size() > 1 {
+            assert!(std::time::Instant::now() < deadline, "fade did not finish");
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        settings.set_gtk_enable_animations(false);
         check(Update::Replace("晴".into()), "晴");
         check(Update::Draft("天".into()), "晴天");
         check(Update::Done(Ok(())), "晴天");
+        assert!(pane.buffer.iter_at_offset(1).tags().is_empty());
+        assert_eq!(pane.buffer.tag_table().size(), 1);
+        settings.set_gtk_enable_animations(original);
+        window.destroy();
     }
 }

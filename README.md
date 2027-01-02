@@ -1,4 +1,4 @@
-# Tachygrophos 0.4 · Linux / Windows x86_64
+# Tachygrophos 0.4.1 · Linux / Windows x86_64
 
 基于 TinyASR 的离线中文转写工具。Linux 和 Windows 共用 Rust、GTK 4 和 Libadwaita。支持中文简体、繁体，音频在本机处理。模型只在任务中加载。程序不保存录音。默认在本机明文保存未导出的文字，以供异常退出后恢复。敏感听写可用 `./tinyasr-gui --no-recovery` 启动。
 
@@ -69,7 +69,7 @@ sudo zypper install libgtk-4-1 libadwaita-1-0 libpulse0 curl
 在下载目录中运行
 
 ```sh
-tar -xzf Tachygrophos-0.4-Linux-x86_64.tar.gz
+tar -xzf Tachygrophos-0.4.1-Linux-x86_64.tar.gz
 cd Tachygrophos
 ./tinyasr-gui
 ```
@@ -77,7 +77,7 @@ cd Tachygrophos
 可选运行 ./add-to-menu.sh 添加当前用户的应用菜单入口，不需要 root。若移动解压目录，请重新运行此脚本。删除入口时，移除 ~/.local/share/applications/io.github.JasonL111.Tachygrophos.desktop 和 ~/.local/share/icons/hicolor/scalable/apps/io.github.JasonL111.Tachygrophos.svg 即可。若设置了 XDG_DATA_HOME，路径以该目录为准。
 
 - 窗口较宽时从标题栏切换听写和音频文件，窄窗口使用底部导航。Ctrl+1 和 Ctrl+2 切换页面，F10 打开主菜单，可查看模型位置、隐私说明和键盘快捷键。
-- 听写时，点击“开始听写”或按 Ctrl+R，等到“正在听写”和红色电平表出现后再说话。带下划线的部分是临时文字，停顿时模型会修订。再次按 Ctrl+R 或点击“停止听写”结束。使用系统默认麦克风，无全局按键监听。
+- 听写时，点击“开始听写”或按 Ctrl+R，等到“正在听写”和红色电平表出现后再说话。临时文字使用正文颜色，以 60% 不透明度显示，识别过程中可能修订。定稿后淡入正常显示，若系统关闭动画则直接显示。再次按 Ctrl+R 或点击“停止听写”结束。使用系统默认麦克风，无全局按键监听。
 - 导入时，选择“音频文件”或按 Ctrl+O，也可以拖入单个本地文件。支持 PCM WAV、MP3、FLAC、AAC 编码 M4A 和 Ogg Vorbis。格式取决于内部编码。不包含 Opus 解码。也可用 ./tinyasr-gui /path/to/audio.mp3 打开。
 - 两页各保留一份结果。转写结束后可以编辑，用 Ctrl+Shift+C 复制全文或用 Ctrl+S 导出 UTF-8 TXT。取消文件任务时已显示的部分结果可保留。请核对数字和人名。
 - 预编译包面向现代 x86_64 Linux 桌面，需 X11 或 Wayland 和中文字体（如 Noto Sans CJK）。默认输入由 PulseAudio 或 PipeWire 的 PulseAudio 兼容服务提供，需 libpulse-simple.so.0。无需 FFmpeg。未在 openSUSE 实机验证。若需排查字体，可运行 fc-match 'sans-serif:lang=zh-cn:charset=4e2d'。若二进制与本机系统库不兼容，请在满足上述版本要求的环境本地编译。

@@ -13,4 +13,4 @@ cargo build --release --locked
 install -m755 "${CARGO_TARGET_DIR:-target}/release/tinyasr-gui" packaging/add-to-menu.sh "$app/"
 install -m644 README.md Cargo.lock packaging/tinyasr.svg packaging/models.sha256 "$app/"
 install -m644 vendor/tinyasr/LICENSE "$app/LICENSE-TinyASR.txt"
-tar -czf "${1:-Tachygrophos-0.4-Linux-x86_64.tar.gz}" -C "$stage" Tachygrophos
+tar -czf "${1:-Tachygrophos-0.4.1-Linux-x86_64.tar.gz}" -C "$stage" Tachygrophos
