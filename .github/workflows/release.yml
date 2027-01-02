@@ -8,6 +8,11 @@ on:
         description: Leave blank to build main as artifacts only, or enter a version tag to publish
         required: false
         type: string
+      platform:
+        description: Target for build-only runs without a tag
+        type: choice
+        options: [both, linux, windows]
+        default: both
       windows_digest:
         description: Optional verified sha256:… of the existing Windows draft asset for a Linux-only retry
         required: false
@@ -30,7 +35,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.tag && inputs.windows_digest && '["ubuntu-24.04"]' || '["ubuntu-24.04","windows-2022"]') }}
+        os: >-
+          ${{ fromJSON(
+            (inputs.tag && inputs.windows_digest || !inputs.tag && inputs.platform == 'linux') && '["ubuntu-24.04"]' ||
+            (!inputs.tag && inputs.platform == 'windows') && '["windows-2022"]' ||
+            '["ubuntu-24.04","windows-2022"]') }}
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
@@ -89,19 +98,11 @@ jobs:
             sha256sum --strict -c ../packaging/models.sha256
           ) &
           models_pid=$!
-          # Start Rust compilation during apt. Only pkg-config probes need to
-          # wait for headers and libraries to be ready.
-          cat > "$RUNNER_TEMP/pkg-config" <<'SH'
-          #!/bin/bash
-          for ((n=0;n<180;n++)); do
-            if [[ -e "$RUNNER_TEMP/gtk-ready" ]]; then exec /usr/bin/pkg-config "$@"; fi
-            sleep 1
-          done
-          exit 1
-          SH
-          chmod +x "$RUNNER_TEMP/pkg-config"
-          PKG_CONFIG="$RUNNER_TEMP/pkg-config" cargo build --release --locked --bins --tests &
-          compile_pid=$!
+          # A warm Cargo cache can run build.rs before GLib is installed.
+          # Overlap downloads only. Both pkg-config and glib-compile-resources
+          # must be available when compilation begins.
+          cargo fetch --locked --target x86_64-unknown-linux-gnu &
+          fetch_pid=$!
           packages=(libgtk-4-dev libadwaita-1-dev libglib2.0-dev pkg-config xvfb xauth
             librsvg2-common libpulse0 adwaita-icon-theme hicolor-icon-theme squashfs-tools)
           install_deps() {
@@ -109,12 +110,11 @@ jobs:
           }
           sudo apt-get update
           install_deps
-          touch "$RUNNER_TEMP/gtk-ready"
-          wait "$compile_pid"
+          wait "$fetch_pid"
+          cargo build --release --locked --bins --tests
           wait "$models_pid"
           gresource extract packaging/icons.gresource \
             /io/github/JasonL111/Tachygrophos/icons/scalable/apps/io.github.JasonL111.Tachygrophos.svg | cmp - packaging/tinyasr.svg
-          export PKG_CONFIG="$RUNNER_TEMP/pkg-config"
           cargo test --release --locked
           xvfb-run -a cargo test --release --locked live_buffer_tracks -- --ignored
           MODEL_DIR="$PWD/models" ./packaging/appimage.sh
