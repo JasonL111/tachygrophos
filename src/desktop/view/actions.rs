@@ -234,6 +234,10 @@ impl Ui {
             for ext in ["wav", "mp3", "flac", "m4a", "ogg", "aac"] {
                 audio.add_suffix(ext)
             }
+            #[cfg(windows)]
+            for ext in ["mp4", "wma"] {
+                audio.add_suffix(ext)
+            }
             let all = gtk::FileFilter::new();
             all.set_name(Some("所有文件"));
             all.add_pattern("*");

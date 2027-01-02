@@ -1,6 +1,27 @@
-# Tachygrophos 0.4 · Linux x86_64
+# Tachygrophos 0.4 · Linux / Windows x86_64
 
-基于 TinyASR 的离线中文转写工具。Linux 版使用 Rust、GTK 4 和 Libadwaita。支持中文简体、繁体，音频在本机处理。模型只在任务中加载。程序不保存录音。默认在本机明文保存未导出的文字，以供异常退出后恢复。敏感听写可用 `./tinyasr-gui --no-recovery` 启动。
+基于 TinyASR 的离线中文转写工具。Linux 和 Windows 共用 Rust、GTK 4 和 Libadwaita。支持中文简体、繁体，音频在本机处理。模型只在任务中加载。程序不保存录音。默认在本机明文保存未导出的文字，以供异常退出后恢复。敏感听写可用 `./tinyasr-gui --no-recovery` 启动。
+
+## 在 Windows 上使用
+
+将 Windows x64 ZIP 完整解压到自己的目录，打开 `Tachygrophos\bin\Tachygrophos.exe`。请保留相邻 DLL、models 和上级目录的 lib、share、etc。包内含 GTK、Libadwaita 和两个模型，无需另装 MSYS2。使用系统中文字体，如果缺失请安装简体中文补充字体。Windows N 版本需要 Media Feature Pack。
+
+两端使用同一套 GTK 窗口、图标、导航、文本编辑器和快捷键。Windows 用 WASAPI 采集默认麦克风，需在系统隐私设置里允许桌面应用使用麦克风。WMA、MP4 和裸 AAC 使用 Media Foundation 解码。其他支持格式使用共享解码器。
+
+Windows 模型位置依次为 MODEL_DIR、程序旁的 models、`%LOCALAPPDATA%\Tachygrophos\models`。恢复副本保存在 `%LOCALAPPDATA%\Tachygrophos\state`，以明文存储。可加 `--no-recovery` 关闭。导出的 TXT 使用目标目录的 Windows 权限，请选择仅自己能访问的目录。
+
+### Windows 开发者构建
+
+在 MSYS2 UCRT64 终端安装 UCRT64 版 Rust、GCC、pkgconf、gtk4、libadwaita、librsvg、adwaita-icon-theme、Python 和 binutils。使用支持 Fontconfig 的 Pango。构建时需要 glib-compile-resources。将 MODEL_DIR 设为解压后的模型目录后执行
+
+```sh
+cargo build --release --locked
+gdk-pixbuf-query-loaders.exe > loaders.cache
+python packaging/package-windows.py --prefix "$(cygpath -m /ucrt64)" \
+  --exe target/release/tinyasr-gui.exe --cache loaders.cache --models "$MODEL_DIR"
+```
+
+打包脚本依照 PE 导入表收集动态库、复制运行资源并校验两个模型。第三方许可见包内 share/licenses。GTK 等运行库使用 MSYS2 UCRT64 二进制包，构建配方见 https://github.com/msys2/MINGW-packages 。
 
 ## 在 openSUSE 上使用
 
@@ -41,7 +62,7 @@ cd Tachygrophos
 - 导出后程序尝试清理对应页的恢复副本。若提示 TXT 已保存但副本未清除，按界面路径检查权限后点击“重试清理”。未清除的文件可能会在重启后重新出现。关闭并丢弃时，两页分别清理。读取失败的旧草稿受保护，不会被自动覆盖或删除，请检查提示路径。另一个窗口无法取得锁时，该窗口不读写草稿。
 - 应用删除文件无法清除系统快照、备份或外部剪贴板历史。
 
-## 源代码与测试
+## Linux 源代码与测试
 
 需要 Rust stable、C 链接器、pkg-config、GTK 4 和 Libadwaita 开发包，以及 GLib 的 glib-compile-resources。openSUSE 安装构建依赖后，从仓库根目录执行
 
@@ -56,7 +77,7 @@ cargo build --release --locked
 
 离线安装时，将解压后的 `zh.tzf` 和 `silero_vad.onnx` 放在同一目录，点击“重新检测”。程序按顺序查找包含这两个文件的目录，依次为启动时传入的 `MODEL_DIR`、可执行文件旁的 `models/` 和用户数据目录。若已有模型，可运行 `MODEL_DIR=/path/to/models ./target/release/tinyasr-gui`。文件版本不匹配时拒绝加载，请更换对应模型。
 
-源码包保留原 Windows 文件转写实现，Android 尚未接入。
+Android 尚未接入。
 
 默认回归测试运行 `cargo test --locked`。发布前分别在 `umask 0022` 和 `umask 0077` 下运行，检查恢复失败、私有导出和模型拒绝用例。另用 `cargo audit` 检查锁定依赖的安全公告。
 

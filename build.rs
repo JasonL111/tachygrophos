@@ -1,7 +1,10 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
+    if !matches!(
+        env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("linux" | "windows")
+    ) {
         return;
     }
     println!("cargo:rerun-if-changed=packaging/resources.xml");

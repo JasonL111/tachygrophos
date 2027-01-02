@@ -13,15 +13,16 @@ opt-level = "s"
 codegen-units = 8
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.61", features = ["Win32_Media_MediaFoundation","Win32_System_Com"] }
-windows-sys = {version="0.59",features=["Win32_Foundation","Win32_Graphics_Gdi","Win32_System_LibraryLoader","Win32_UI_Controls_Dialogs","Win32_UI_WindowsAndMessaging","Win32_UI_HiDpi","Win32_UI_Shell","Win32_UI_Input_KeyboardAndMouse"]}
+windows = { version = "0.61", features = ["Win32_Media_MediaFoundation","Win32_System_Com","Win32_System_Variant","Win32_System_Com_StructuredStorage","Win32_Media_Audio"] }
 
 [target.'cfg(target_os="linux")'.dependencies]
+libloading = "0.8"
+
+[target.'cfg(any(windows, target_os="linux"))'.dependencies]
 gtk = { package="gtk4", version="0.10", features=["v4_12"] }
 adw = { package="libadwaita", version="0.8", features=["v1_5"] }
 flate2 = "1"
 tempfile = "3"
-libloading = "0.8"
 symphonia = {version="0.5.5", default-features=false,features=["mp3","aac","isomp4","flac","wav","pcm","ogg","vorbis"]}
 rubato = {version="0.16",default-features=false}
 

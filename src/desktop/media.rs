@@ -1,33 +1,46 @@
-use super::{cancelled, progress};
+use super::audio::segment;
+use super::audio::{Notify, Update};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::{os::windows::ffi::OsStrExt, path::Path};
-use tinyasr_gui::{append, load};
 use windows::{
     Win32::{Media::MediaFoundation::*, System::Com::*},
     core::PCWSTR,
 };
 
-pub fn run(path: &Path, lang: &str) -> Result<String, String> {
-    let dir = std::env::current_exe()
-        .map_err(|e| e.to_string())?
-        .with_file_name("models");
-    let model = load(&dir)?;
-    let mut tr = tinyasr::Transcription::new(&model, lang, 4)?;
+pub fn run(
+    path: &Path,
+    model: &tinyasr::Models,
+    lang: &str,
+    stop: &AtomicBool,
+    emit: Notify,
+) -> Result<(), String> {
+    let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let mut tr = tinyasr::Transcription::new(model, lang, 4)?;
     let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED)
             .ok()
             .map_err(|e| e.to_string())?;
         let result = MFStartup(MF_VERSION, MFSTARTUP_LITE).and_then(|_| {
-            let output = decode(PCWSTR(name.as_ptr()), &mut tr);
+            let output = decode(PCWSTR(name.as_ptr()), &mut tr, stop, emit);
             let _ = MFShutdown();
             output
         });
         CoUninitialize();
-        result.map_err(|e| format!("无法解码，请尝试 WAV 格式。{e}"))
+        let any = result.map_err(|e| format!("无法解码，请尝试 WAV 格式。{e}"))?;
+        if !any && !stop.load(Relaxed) {
+            return Err("没有检测到语音".into());
+        }
+        Ok(())
     }
 }
 
-unsafe fn decode(name: PCWSTR, tr: &mut tinyasr::Transcription) -> windows::core::Result<String> {
+unsafe fn decode(
+    name: PCWSTR,
+    tr: &mut tinyasr::Transcription,
+    stop: &AtomicBool,
+    emit: Notify,
+) -> windows::core::Result<bool> {
     unsafe {
         let reader = MFCreateSourceReaderFromURL(name, None)?;
         let audio = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
@@ -46,10 +59,18 @@ unsafe fn decode(name: PCWSTR, tr: &mut tinyasr::Transcription) -> windows::core
             ty.SetUINT32(&key, value)?;
         }
         reader.SetCurrentMediaType(audio, None, &ty)?;
-        let mut text = String::new();
+        let mut any = false;
+        let mut commit = |words| {
+            let delta = segment(words, any);
+            if !delta.is_empty() {
+                any = true;
+                emit(Update::Commit(delta))
+            }
+        };
         let mut pcm = Vec::new();
         let mut frames = 0usize;
-        while !cancelled() {
+        emit(Update::Ready);
+        while !stop.load(Relaxed) {
             let (mut flags, mut sample) = (0, None);
             reader.ReadSample(audio, 0, None, Some(&mut flags), None, Some(&mut sample))?;
             if let Some(sample) = sample {
@@ -69,22 +90,22 @@ unsafe fn decode(name: PCWSTR, tr: &mut tinyasr::Transcription) -> windows::core
                     tr.push(&pcm);
                     pcm.clear();
                     for words in tr.by_ref() {
-                        append(&mut text, words)
+                        commit(words)
                     }
-                    progress(frames / 16000);
+                    emit(Update::Tick(frames, 0.));
                 }
             }
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                 break;
             }
         }
-        if !cancelled() {
+        if !stop.load(Relaxed) {
             tr.push(&pcm);
             tr.finish();
             for words in tr.by_ref() {
-                append(&mut text, words)
+                commit(words)
             }
         }
-        Ok(text)
+        Ok(any)
     }
 }

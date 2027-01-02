@@ -1,10 +1,11 @@
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 // A record is a byte prefix to keep, followed by a replacement suffix.
 // A killed process may leave a partial final record. Replay only complete
 // records, then compact before accepting new appends.
 use std::{
-    fs::{self, DirBuilder, File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::PathBuf,
 };
 
@@ -41,21 +42,42 @@ fn replay(mut bytes: &[u8]) -> io::Result<String> {
 
 impl Store {
     pub fn directory() -> io::Result<PathBuf> {
+        #[cfg(windows)]
+        let root = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .ok_or(io::ErrorKind::NotFound)?
+            .join("Tachygrophos/state");
+        #[cfg(windows)]
+        return Ok(root);
+        #[cfg(unix)]
         let root = std::env::var_os("XDG_STATE_HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
             .ok_or(io::ErrorKind::NotFound)?;
+        #[cfg(unix)]
         Ok(root.join("tachygrophos"))
     }
     pub fn open() -> io::Result<Self> {
         Self::at(Self::directory()?)
     }
     pub(super) fn at(root: PathBuf) -> io::Result<Self> {
-        DirBuilder::new()
+        #[cfg(windows)]
+        fs::create_dir_all(&root)?;
+        #[cfg(unix)]
+        fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&root)?;
+        #[cfg(windows)]
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join("session.lock"))?;
+        #[cfg(unix)]
         let lock = File::open(&root)?;
         lock.try_lock()
             .map_err(|_| io::Error::other("恢复目录已被占用，请检查其他窗口"))?;
@@ -82,13 +104,12 @@ impl Store {
                 return self.clear(i);
             }
             let tmp = path.with_extension("new");
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&tmp)?;
+            let mut opts = OpenOptions::new();
+            #[cfg(unix)]
+            opts.mode(0o600);
+            let mut f = opts.write(true).create(true).truncate(true).open(&tmp)?;
             f.write_all(&record(0, tail))?;
+            drop(f);
             fs::rename(tmp, path)
         } else {
             let mut f = OpenOptions::new().append(true).open(path)?;
@@ -141,6 +162,9 @@ mod tests {
             s.clear(i).unwrap();
             assert!(s.read(i).unwrap().is_empty())
         }
+        drop(s);
+        #[cfg(windows)]
+        fs::remove_file(root.join("session.lock")).unwrap();
         fs::remove_dir(root).unwrap()
     }
 }

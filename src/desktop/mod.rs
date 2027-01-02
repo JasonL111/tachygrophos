@@ -1,5 +1,7 @@
 mod audio;
 mod export;
+#[cfg(windows)]
+mod media;
 mod models;
 mod recovery;
 mod view;
