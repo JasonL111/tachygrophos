@@ -1,0 +1,124 @@
+name: Desktop release
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref_type == 'tag'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify version and download the two pinned models
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
+          test "$GITHUB_REF_NAME" = "v$version"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          mkdir models
+          cd models
+          for file in zh.tzf silero_vad.onnx; do
+            curl -fsSL --proto '=https' --retry 4 --retry-all-errors --max-time 300 \
+              "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/$file.gz" -o "$file.gz"
+            gzip -d "$file.gz"
+          done
+          tr -d '\r' < ../packaging/models.sha256 | sha256sum -c -
+      - name: Build and test Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libglib2.0-dev pkg-config xvfb xauth
+          cargo test --release --locked
+          xvfb-run -a cargo test --release --locked live_buffer_tracks -- --ignored
+          MODEL_DIR="$PWD/models" ./packaging/package-linux.sh "Tachygrophos-$VERSION-Linux-x86_64.tar.gz"
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-rust mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-glib2
+            mingw-w64-ucrt-x86_64-gtk4 mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-gdk-pixbuf2 mingw-w64-ucrt-x86_64-librsvg
+            mingw-w64-ucrt-x86_64-adwaita-icon-theme
+            mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-binutils
+      - name: Build and test Windows
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          cargo test --release --locked
+          cargo build --release --locked
+          gdk-pixbuf-query-loaders.exe > loaders.cache
+          python packaging/package-windows.py --prefix "$(cygpath -m /ucrt64)" \
+            --exe target/release/tinyasr-gui.exe --cache loaders.cache --models models
+          mv Tachygrophos-Windows-x86_64.zip "Tachygrophos-$VERSION-Windows-x86_64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ runner.os }}
+          path: Tachygrophos-*-x86_64.*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: dist
+      - name: Verify packaged models and binaries
+        run: |
+          set -euo pipefail
+          cd dist
+          linux="Tachygrophos-${GITHUB_REF_NAME#v}-Linux-x86_64.tar.gz"
+          windows="Tachygrophos-${GITHUB_REF_NAME#v}-Windows-x86_64.zip"
+          mkdir linux
+          tar xzf "$linux" -C linux
+          unzip -q "$windows" -d windows
+          test -x linux/Tachygrophos/tinyasr-gui
+          test -s windows/Tachygrophos/bin/Tachygrophos.exe
+          test -s windows/Tachygrophos/bin/libgtk-4-1.dll
+          test -s windows/Tachygrophos/bin/libadwaita-1-0.dll
+          manifest="$GITHUB_WORKSPACE/packaging/models.sha256"
+          (cd linux/Tachygrophos/models && sha256sum -c "$manifest")
+          (cd windows/Tachygrophos/bin/models && sha256sum -c "$manifest")
+          sha256sum "$linux" "$windows" > SHA256SUMS
+      - name: Attach both packages before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --verify-tag --draft --title "Tachygrophos $tag" --generate-notes
+          fi
+          test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true
+          gh release upload "$tag" dist/*.zip dist/*.tar.gz dist/SHA256SUMS --clobber
+          gh release edit "$tag" --draft=false
