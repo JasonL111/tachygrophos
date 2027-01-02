@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+base=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+export LD_LIBRARY_PATH="$base/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export XDG_DATA_DIRS="$base/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export GSETTINGS_SCHEMA_DIR="$base/usr/share/glib-2.0/schemas"
+# The mount point is different on every run. Generate absolute SVG loader
+# paths in a private temporary directory, never in the read-only AppImage.
+cache=$(mktemp -d)
+trap 'rm -f "$cache/loaders.cache"; rmdir "$cache"' EXIT
+export GDK_PIXBUF_MODULEDIR="$base/usr/lib/loaders"
+export GDK_PIXBUF_MODULE_FILE="$cache/loaders.cache"
+"$base/usr/bin/gdk-pixbuf-query-loaders" > "$GDK_PIXBUF_MODULE_FILE"
+"$base/usr/bin/tinyasr-gui" "$@"

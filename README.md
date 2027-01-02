@@ -1,6 +1,20 @@
-# Tachygrophos 0.4.1 · Linux / Windows x86_64
+# Tachygrophos 0.5.0 · Linux / Windows x86_64
 
 基于 TinyASR 的离线中文转写工具。Linux 和 Windows 共用 Rust、GTK 4 和 Libadwaita。支持中文简体、繁体，音频在本机处理。模型只在任务中加载。程序不保存录音。默认在本机明文保存未导出的文字，以供异常退出后恢复。敏感听写可用 `./tinyasr-gui --no-recovery` 启动。
+
+## 下载即用
+
+两个单文件包都内置中文识别模型、语音活动检测模型、GTK 4 和 Libadwaita，首次运行即可离线转写。校验值见 [SHA256SUMS](https://github.com/JasonL111/tachygrophos/releases/download/v0.5.0/SHA256SUMS)。
+
+- **[Windows x64 便携 EXE](https://github.com/JasonL111/tachygrophos/releases/download/v0.5.0/Tachygrophos-0.5.0-Windows-x86_64.exe)** 下载后双击。首次启动会把程序和模型解压到 `%LOCALAPPDATA%\Tachygrophos\portable`，无需管理员权限。以后启动会校验并复用缓存。升级时模型内容不变即可复用。退出所有窗口后可以删除整个 `portable` 目录释放空间，下次启动会自动重建。恢复副本另存于 `state`，清缓存不会删除草稿。
+- **[Linux x86_64 AppImage](https://github.com/JasonL111/tachygrophos/releases/download/v0.5.0/Tachygrophos-0.5.0-Linux-x86_64.AppImage)** 在文件属性中允许作为程序执行，然后双击。也可在下载目录运行以下命令。
+
+```sh
+chmod +x Tachygrophos-0.5.0-Linux-x86_64.AppImage
+./Tachygrophos-0.5.0-Linux-x86_64.AppImage
+```
+
+AppImage 在 Ubuntu 24.04 上构建，适用于现代 Linux 桌面。若系统无法使用 FUSE 挂载，可运行 `APPIMAGE_EXTRACT_AND_RUN=1 ./Tachygrophos-0.5.0-Linux-x86_64.AppImage` 临时解压启动。两个平台都可以在文件名后添加 `--no-recovery` 或本地音频路径。
 
 ## Windows x64 从源码启动
 
@@ -40,7 +54,16 @@ pkg-config --modversion gtk4 libadwaita-1
 
 ### 可选：制作 Windows 便携包
 
-在仓库根目录执行。以下示例使用首次启动后安装的模型。如果模型位于其他目录，把 MODEL_DIR 改成该目录的路径。
+复现正式版 EXE 时，在已配置 Rust stable、MinGW-w64 GCC、Python 3 和 curl 的 Windows PowerShell 中执行以下命令。
+
+```powershell
+rustup target add x86_64-pc-windows-gnu
+python packaging/portable.py Tachygrophos-0.5.0-Windows-x86_64.exe
+```
+
+脚本按 SHA-256 锁定 v0.4.1 发行包中的 GTK 运行库、资源、许可和模型，排除旧 EXE，从当前源码编译启动器和主程序。修改图标后用 `glib-compile-resources packaging/resources.xml --sourcedir=packaging --target packaging/icons.gresource` 同步便携版资源。
+
+若要自行更新运行库，仍可使用 MSYS2 制作原始 ZIP。在仓库根目录执行。以下示例使用首次启动后安装的模型。如果模型位于其他目录，把 MODEL_DIR 改成该目录的路径。
 
 ```bash
 pacman -S --needed mingw-w64-ucrt-x86_64-{python,binutils}
@@ -56,31 +79,15 @@ python packaging/package-windows.py --prefix "$(cygpath -m /ucrt64)" \
 
 Windows 使用 WASAPI 采集默认麦克风，请在隐私设置里允许桌面应用访问麦克风。WMA、MP4 和裸 AAC 使用 Media Foundation 解码。Windows N 版需要 Media Feature Pack。若中文显示为方框，请检查系统是否已安装中文字体。
 
-模型搜索顺序为 `MODEL_DIR`、程序旁的 `models`、`%LOCALAPPDATA%\Tachygrophos\models`。恢复副本明文保存在 `%LOCALAPPDATA%\Tachygrophos\state`，加 `--no-recovery` 可关闭。导出的 TXT 使用目标目录的 Windows 权限，请选择仅自己能访问的目录。
+模型搜索顺序为 `MODEL_DIR`、程序旁的 `models`、便携启动器指定的内置模型目录、`%LOCALAPPDATA%\Tachygrophos\models`。恢复副本明文保存在 `%LOCALAPPDATA%\Tachygrophos\state`，加 `--no-recovery` 可关闭。导出的 TXT 使用目标目录的 Windows 权限，请选择仅自己能访问的目录。
 
-## 在 openSUSE 上使用
-
-需要 GTK 4.12+ 和 Libadwaita 1.5+。预编译包已包含两个模型，GTK 和 Libadwaita 使用系统共享库。在较新的 openSUSE 上可用以下命令安装运行依赖并启动程序。
-
-```sh
-sudo zypper install libgtk-4-1 libadwaita-1-0 libpulse0 curl
-```
-
-在下载目录中运行
-
-```sh
-tar -xzf Tachygrophos-0.4.1-Linux-x86_64.tar.gz
-cd Tachygrophos
-./tinyasr-gui
-```
-
-可选运行 ./add-to-menu.sh 添加当前用户的应用菜单入口，不需要 root。若移动解压目录，请重新运行此脚本。删除入口时，移除 ~/.local/share/applications/io.github.JasonL111.Tachygrophos.desktop 和 ~/.local/share/icons/hicolor/scalable/apps/io.github.JasonL111.Tachygrophos.svg 即可。若设置了 XDG_DATA_HOME，路径以该目录为准。
+## 桌面使用
 
 - 窗口较宽时从标题栏切换听写和音频文件，窄窗口使用底部导航。Ctrl+1 和 Ctrl+2 切换页面，F10 打开主菜单，可查看模型位置、隐私说明和键盘快捷键。
 - 听写时，点击“开始听写”或按 Ctrl+R，等到“正在听写”和红色电平表出现后再说话。临时文字使用正文颜色，以 60% 不透明度显示，识别过程中可能修订。定稿后淡入正常显示，若系统关闭动画则直接显示。再次按 Ctrl+R 或点击“停止听写”结束。使用系统默认麦克风，无全局按键监听。
 - 导入时，选择“音频文件”或按 Ctrl+O，也可以拖入单个本地文件。支持 PCM WAV、MP3、FLAC、AAC 编码 M4A 和 Ogg Vorbis。格式取决于内部编码。不包含 Opus 解码。也可用 ./tinyasr-gui /path/to/audio.mp3 打开。
 - 两页各保留一份结果。转写结束后可以编辑，用 Ctrl+Shift+C 复制全文或用 Ctrl+S 导出 UTF-8 TXT。取消文件任务时已显示的部分结果可保留。请核对数字和人名。
-- 预编译包面向现代 x86_64 Linux 桌面，需 X11 或 Wayland 和中文字体（如 Noto Sans CJK）。默认输入由 PulseAudio 或 PipeWire 的 PulseAudio 兼容服务提供，需 libpulse-simple.so.0。无需 FFmpeg。未在 openSUSE 实机验证。若需排查字体，可运行 fc-match 'sans-serif:lang=zh-cn:charset=4e2d'。若二进制与本机系统库不兼容，请在满足上述版本要求的环境本地编译。
+- 预编译包面向现代 x86_64 Linux 桌面，需 X11 或 Wayland 和中文字体（如 Noto Sans CJK）。默认输入由 PulseAudio 或 PipeWire 的 PulseAudio 兼容服务提供，AppImage 已包含 libpulse-simple.so.0。无需 FFmpeg。未在 openSUSE 实机验证。若需排查字体，可运行 fc-match 'sans-serif:lang=zh-cn:charset=4e2d'。若二进制与本机系统库不兼容，请在满足上述版本要求的环境本地编译。
 
 ## 录音和异常恢复
 
@@ -118,7 +125,7 @@ Android 尚未接入。
 
 完整测试还包括 GTK 文本缓冲区测试，需要可用的图形会话（也可使用 Xvfb）。语音测试使用合成普通话，不要提供真实会议或个人录音。设置 MODEL_DIR 指向解压模型目录，TEST_AUDIO 指向合成 WAV，TEST_PCM 指向对应的 16 kHz 单声道有符号 16 位小端裸 PCM，运行 `cargo test --release --locked -- --include-ignored`。语音测试仅报告字符数和断言结果，不打印转写原文。程序曾在 Debian X11 虚拟桌面使用 PulseAudio 虚拟输入验证麦克风、剪贴板和文本导出。未验证实体麦克风、Wayland 或 Windows 桌面交互。
 
-在仓库根目录运行 `MODEL_DIR=/path/to/models ./packaging/package-linux.sh` 生成 Linux 便携包。打包脚本核验暂存的解压模型。Linux 和 Windows 加载器均按编译时内置的 [发行清单](packaging/models.sha256) 核验传给识别引擎的字节，校验失败时拒绝加载。更换模型版本前需独立确认来源、更新清单并重新构建。摘要无法保护已被替换的应用程序本身。
+在 Ubuntu 24.04 上安装构建依赖及 `squashfs-tools librsvg2-common libpulse0 adwaita-icon-theme hicolor-icon-theme`，运行 `cargo build --release --locked` 后在仓库根目录运行 `MODEL_DIR=/path/to/models ./packaging/appimage.sh` 生成 AppImage。可用 `./packaging/package-linux.sh` 制作依赖系统 GTK 的传统压缩包，同样需要设置 MODEL_DIR。打包脚本核验暂存的解压模型。Linux 和 Windows 加载器均按编译时内置的 [发行清单](packaging/models.sha256) 核验传给识别引擎的字节，校验失败时拒绝加载。更换模型版本前需独立确认来源、更新清单并重新构建。摘要无法保护已被替换的应用程序本身。
 
 ## 模型与许可
 
@@ -131,4 +138,4 @@ Android 尚未接入。
 
 ## 来源
 
-TinyASR v10 接口，源码取自 https://github.com/dkaraush/tinyasr 提交 caecfc07cc1ebc5cc13337642ae7641c56455a6d。上游引擎与模型按 Apache-2.0 分发，详见 vendor/tinyasr/LICENSE 或便携包的 LICENSE-TinyASR.txt。Windows Rust 绑定来自 Microsoft windows-rs，采用 MIT 或 Apache-2.0 许可。此 GUI 为独立项目。
+TinyASR v10 接口，源码取自 https://github.com/dkaraush/tinyasr 提交 caecfc07cc1ebc5cc13337642ae7641c56455a6d。上游引擎与模型按 Apache-2.0 分发，详见 vendor/tinyasr/LICENSE、Windows 缓存中的 LICENSE-TinyASR.txt 或 AppImage 内的 usr/share/licenses/TinyASR.txt。Windows Rust 绑定来自 Microsoft windows-rs，采用 MIT 或 Apache-2.0 许可。此 GUI 为独立项目。

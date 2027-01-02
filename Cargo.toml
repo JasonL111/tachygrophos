@@ -1,6 +1,7 @@
 [package]
 name = "tinyasr-gui"
-version = "0.4.1"
+version = "0.5.0"
+default-run = "tinyasr-gui"
 edition = "2024"
 
 [dependencies]
@@ -31,3 +32,28 @@ opt-level = 3
 
 [dev-dependencies]
 tempfile = "3"
+
+[features]
+portable = ["dep:zip"]
+
+[target.'cfg(windows)'.dependencies.zip]
+version = "9"
+default-features = false
+features = ["deflate-flate2"]
+optional = true
+
+[[bin]]
+name = "portable"
+path = "packaging/portable.rs"
+required-features = ["portable"]
+
+# Skip expensive optimization of generated desktop bindings. Audio processing
+# and inference keep their release optimization settings.
+[profile.release.package.gtk4]
+opt-level = 0
+
+[profile.release.package.gio]
+opt-level = 0
+
+[profile.release.package.windows]
+opt-level = 0

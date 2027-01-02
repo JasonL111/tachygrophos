@@ -16,6 +16,9 @@ fn main() -> gtk::glib::ExitCode {
         // SAFETY: Both arguments are static C strings. GTK has not started.
         unsafe { _putenv_s(c"PANGOCAIRO_BACKEND".as_ptr(), c"fc".as_ptr()) };
     }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-package")) {
+        return desktop::check_package();
+    }
     desktop::run()
 }
 #[cfg(not(any(windows, target_os = "linux")))]

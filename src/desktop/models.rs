@@ -31,6 +31,8 @@ pub(super) fn locate() -> Option<PathBuf> {
     [
         std::env::var_os("MODEL_DIR").map(PathBuf::from),
         portable,
+        #[cfg(windows)]
+        std::env::var_os("TACHYGROPHOS_BUNDLED_MODELS").map(PathBuf::from),
         user_dir(),
     ]
     .into_iter()

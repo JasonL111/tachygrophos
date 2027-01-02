@@ -12,6 +12,7 @@ on:
 env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
   GH_REPO: ${{ github.repository }}
+  CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: "0"
 
 permissions:
   contents: read
@@ -27,6 +28,8 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2022]
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     timeout-minutes: 60
     steps:
       # Let Git negotiate the remote object format (this repo uses SHA-256).
@@ -37,107 +40,118 @@ jobs:
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           git clone --depth=1 --branch "$RELEASE_TAG" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
           test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
-      - name: Verify version and download the two pinned models
-        shell: bash
-        run: |
-          set -euo pipefail
           version=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
           test "$RELEASE_TAG" = "v$version"
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          mkdir models
-          cd models
-          for file in zh.tzf silero_vad.onnx; do
-            curl -fsSL --proto '=https' --retry 4 --retry-all-errors --max-time 300 \
-              "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/$file.gz" -o "$file.gz"
-            gzip -d "$file.gz"
-          done
-          tr -d '\r' < ../packaging/models.sha256 | sha256sum -c -
-      - name: Build and test Linux
+
+      - name: Build, test and launch the AppImage
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libglib2.0-dev pkg-config xvfb xauth
-          cargo test --release --locked
-          xvfb-run -a cargo test --release --locked live_buffer_tracks -- --ignored
-          MODEL_DIR="$PWD/models" ./packaging/package-linux.sh "Tachygrophos-$VERSION-Linux-x86_64.tar.gz"
-      - uses: msys2/setup-msys2@v2
-        if: runner.os == 'Windows'
-        with:
-          msystem: UCRT64
-          update: true
-          install: >-
-            mingw-w64-ucrt-x86_64-rust mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-glib2
-            mingw-w64-ucrt-x86_64-gtk4 mingw-w64-ucrt-x86_64-libadwaita
-            mingw-w64-ucrt-x86_64-gdk-pixbuf2 mingw-w64-ucrt-x86_64-librsvg
-            mingw-w64-ucrt-x86_64-adwaita-icon-theme
-            mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-binutils
-      - name: Build and test Windows
-        if: runner.os == 'Windows'
-        shell: msys2 {0}
+        shell: bash
         run: |
           set -euo pipefail
-          export LC_ALL=C
+          (
+            mkdir models
+            cd models
+            for file in zh.tzf silero_vad.onnx; do
+              curl -fsSL --proto '=https' --retry 4 --retry-all-errors --max-time 300 \
+                "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/$file.gz" -o "$file.gz"
+              gzip -d "$file.gz"
+            done
+            sha256sum --strict -c ../packaging/models.sha256
+          ) &
+          models_pid=$!
+          # Start Rust compilation during apt. Only pkg-config probes need to
+          # wait for headers and libraries to be ready.
+          cat > "$RUNNER_TEMP/pkg-config" <<'SH'
+          #!/bin/bash
+          for ((n=0;n<180;n++)); do
+            if [[ -e "$RUNNER_TEMP/gtk-ready" ]]; then exec /usr/bin/pkg-config "$@"; fi
+            sleep 1
+          done
+          exit 1
+          SH
+          chmod +x "$RUNNER_TEMP/pkg-config"
+          PKG_CONFIG="$RUNNER_TEMP/pkg-config" cargo build --release --locked --bins --tests &
+          compile_pid=$!
+          packages=(libgtk-4-dev libadwaita-1-dev libglib2.0-dev pkg-config xvfb xauth
+            librsvg2-common libpulse0 adwaita-icon-theme hicolor-icon-theme squashfs-tools)
+          install_deps() {
+            sudo env NEEDRESTART_MODE=l apt-get install -y --no-install-recommends "${packages[@]}"
+          }
+          install_deps || { sudo apt-get update; install_deps; }
+          touch "$RUNNER_TEMP/gtk-ready"
+          wait "$compile_pid"
+          wait "$models_pid"
+          gresource extract packaging/icons.gresource \
+            /io/github/JasonL111/Tachygrophos/icons/scalable/apps/io.github.JasonL111.Tachygrophos.svg | cmp - packaging/tinyasr.svg
+          export PKG_CONFIG="$RUNNER_TEMP/pkg-config"
           cargo test --release --locked
-          cargo build --release --locked
-          gdk-pixbuf-query-loaders.exe > loaders.cache
-          python packaging/package-windows.py --prefix "$(cygpath -m /ucrt64)" \
-            --exe target/release/tinyasr-gui.exe --cache loaders.cache --models models
-          mv Tachygrophos-Windows-x86_64.zip "Tachygrophos-$VERSION-Windows-x86_64.zip"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: desktop-${{ runner.os }}
-          path: Tachygrophos-*-x86_64.*
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
+          xvfb-run -a cargo test --release --locked live_buffer_tracks -- --ignored
+          MODEL_DIR="$PWD/models" ./packaging/appimage.sh
+          APPIMAGE_EXTRACT_AND_RUN=1 "./Tachygrophos-$VERSION-Linux-x86_64.AppImage" --check-package
+
+      - name: Build, test and launch the Windows portable EXE twice
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!(Get-Command gcc.exe -ErrorAction SilentlyContinue)) {
+            $env:Path = "C:\mingw64\bin;C:\msys64\ucrt64\bin;C:\msys64\mingw64\bin;$env:Path"
+          }
+          gcc.exe --version
+          rustup target add x86_64-pc-windows-gnu
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $file = "Tachygrophos-$env:VERSION-Windows-x86_64.exe"
+          python packaging/portable.py $file
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $models = "$env:LOCALAPPDATA\Tachygrophos\portable\models-*\zh.tzf"
+          foreach ($pass in 1,2) {
+            $process = Start-Process -FilePath ".\$file" -ArgumentList '--check-package' -PassThru
+            if (!$process.WaitForExit(60000) -or $process.ExitCode -ne 0) { throw "Portable check failed" }
+            $stamp = (Get-Item $models).LastWriteTimeUtc
+            if (!$stamp -or ($pass -eq 2 -and $stamp -ne $first)) { throw "Model cache check failed" }
+            $first = $stamp
+          }
+
+      - name: Upload this platform directly to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          file="Tachygrophos-$VERSION-Linux-x86_64.AppImage"
+          if [[ "$RUNNER_OS" == Windows ]]; then file="Tachygrophos-$VERSION-Windows-x86_64.exe"; fi
+          # The other platform may create the same draft concurrently.
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "Tachygrophos $RELEASE_TAG" --generate-notes ||
+              gh release view "$RELEASE_TAG" >/dev/null
+          fi
+          test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
+          gh release upload "$RELEASE_TAG" "$file" --clobber
+          url=$(gh release view "$RELEASE_TAG" --json apiUrl --jq .apiUrl)
+          digest=$(gh api "$url/assets" --jq ".[] | select(.name == \"$file\") | .digest")
+          test "$digest" = "sha256:$(sha256sum "$file" | cut -d' ' -f1)"
 
   publish:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 5
     permissions:
       contents: write
     steps:
-      # Let Git negotiate the remote object format (this repo uses SHA-256).
-      - name: Clone the public version tag
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          git clone --depth=1 --branch "$RELEASE_TAG" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
-          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: desktop-*
-          merge-multiple: true
-          path: dist
-      - name: Verify packaged models and binaries
-        run: |
-          set -euo pipefail
-          cd dist
-          linux="Tachygrophos-${RELEASE_TAG#v}-Linux-x86_64.tar.gz"
-          windows="Tachygrophos-${RELEASE_TAG#v}-Windows-x86_64.zip"
-          mkdir linux
-          tar xzf "$linux" -C linux
-          unzip -q "$windows" -d windows
-          test -x linux/Tachygrophos/tinyasr-gui
-          test -s windows/Tachygrophos/bin/Tachygrophos.exe
-          test -s windows/Tachygrophos/bin/libgtk-4-1.dll
-          test -s windows/Tachygrophos/bin/libadwaita-1-0.dll
-          manifest="$GITHUB_WORKSPACE/packaging/models.sha256"
-          (cd linux/Tachygrophos/models && sha256sum -c "$manifest")
-          (cd windows/Tachygrophos/bin/models && sha256sum -c "$manifest")
-          sha256sum "$linux" "$windows" > SHA256SUMS
-      - name: Attach both packages before publishing
+      - name: Publish only the two verified packages and checksums
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="$RELEASE_TAG"
-          if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --verify-tag --draft --title "Tachygrophos $tag" --generate-notes
-          fi
-          test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true
-          gh release upload "$tag" dist/*.zip dist/*.tar.gz dist/SHA256SUMS --clobber
-          gh release edit "$tag" --draft=false
+          url=$(gh release view "$RELEASE_TAG" --json apiUrl --jq .apiUrl)
+          gh api "$url" > release.json
+          jq -e '.draft and ([.assets[] | select(.name != "SHA256SUMS")] | length == 2)' release.json
+          for suffix in Linux-x86_64.AppImage Windows-x86_64.exe; do
+            name="Tachygrophos-${RELEASE_TAG#v}-$suffix"
+            digest=$(jq -er --arg name "$name" '.assets[] | select(.name == $name and .state == "uploaded") | .digest' release.json)
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            printf '%s  %s\n' "${digest#sha256:}" "$name" >> SHA256SUMS
+          done
+          gh release upload "$RELEASE_TAG" SHA256SUMS --clobber
+          gh release edit "$RELEASE_TAG" --draft=false

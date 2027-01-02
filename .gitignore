@@ -1,1 +1,4 @@
 /target
+/Tachygrophos-*.AppImage
+/Tachygrophos-*.exe
+/packaging/__pycache__/

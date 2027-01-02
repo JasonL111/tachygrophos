@@ -436,3 +436,17 @@ mod privacy {
         assert!(store.read(0).unwrap() == "first");
     }
 }
+
+/// Packaging smoke test. Do not create drafts, start capture, or download models.
+pub fn check_package() -> gtk::glib::ExitCode {
+    let result = models::locate()
+        .ok_or_else(|| "Missing models".to_string())
+        .and_then(|dir| tinyasr_gui::verify_models(&dir));
+    match result {
+        Ok(()) => gtk::glib::ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{err}");
+            gtk::glib::ExitCode::FAILURE
+        }
+    }
+}
