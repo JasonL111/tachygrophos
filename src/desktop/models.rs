@@ -9,6 +9,12 @@ use std::{
 const FILES: [(&str, u64); 2] = [("silero_vad.onnx", 4 << 20), ("zh.tzf", 64 << 20)];
 
 pub(super) fn user_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    return std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join("Tachygrophos/models"));
+    #[cfg(unix)]
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -35,7 +41,18 @@ pub(super) fn locate() -> Option<PathBuf> {
 fn download(name: &str, limit: u64, to: &Path) -> Result<(), String> {
     // Disable curlrc and restrict redirects to HTTPS. No audio or transcript is sent.
     let mut gz = tempfile::tempfile().map_err(|e| e.to_string())?;
-    let status = Command::new("curl")
+    #[cfg(unix)]
+    let mut command = Command::new("curl");
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let system =
+            PathBuf::from(std::env::var_os("SystemRoot").ok_or("无法定位 Windows 系统目录")?);
+        let mut c = Command::new(system.join("System32/curl.exe"));
+        c.creation_flags(0x08000000);
+        c
+    };
+    let status = command
         .args([
             "-q",
             "-fsSL",
@@ -89,7 +106,7 @@ fn install(
 }
 
 pub(super) fn install_default() -> Result<(), String> {
-    let dir = user_dir().ok_or("找不到用户数据目录，请设置 XDG_DATA_HOME")?;
+    let dir = user_dir().ok_or("找不到用户数据目录")?;
     install(&dir, download)
 }
 

@@ -21,7 +21,7 @@ pub enum Update {
 pub type Notify<'a> = &'a dyn Fn(Update);
 
 // Join across commit boundaries without keeping a second transcript.
-fn segment(words: Vec<tinyasr::Word>, prior: bool) -> String {
+pub(super) fn segment(words: Vec<tinyasr::Word>, prior: bool) -> String {
     let mut text = String::new();
     for word in words {
         if !word.join && (prior || !text.is_empty()) {
@@ -38,6 +38,14 @@ pub fn file(
     stop: &AtomicBool,
     emit: Notify,
 ) -> Result<(), String> {
+    #[cfg(windows)]
+    if path.extension().and_then(|x| x.to_str()).is_some_and(|x| {
+        ["wma", "mp4", "aac"]
+            .iter()
+            .any(|v| x.eq_ignore_ascii_case(v))
+    }) {
+        return super::media::run(path, model, lang, stop, emit);
+    }
     let mut tr = Transcription::new(model, lang, 4)?;
     let stream = MediaSourceStream::new(
         Box::new(File::open(path).map_err(|e| e.to_string())?),
@@ -233,6 +241,7 @@ pub fn mic(dir: &Path, lang: &str, stop: &AtomicBool, emit: Notify) -> Result<()
 
 // Sample the pending latency once. Repeatedly querying while draining
 // would chase newly arriving audio indefinitely.
+#[cfg(any(unix, test))]
 fn pump(
     stop: &AtomicBool,
     tx: Sender,
@@ -275,6 +284,12 @@ fn pump(
 
 // PulseAudio simple API also works through pipewire-pulse. Keep the library
 // loaded until the recording stream has been freed, including on early return.
+#[cfg(windows)]
+mod wasapi;
+#[cfg(windows)]
+use wasapi::capture;
+
+#[cfg(unix)]
 fn capture(
     stop: &AtomicBool,
     tx: Sender,

@@ -1,9 +1,10 @@
+#[cfg(unix)]
+use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 // Replace the directory entry only after writing and syncing a new private file.
 // An error before persist must leave the existing destination intact.
 use std::{
-    fs::{File, Permissions},
+    fs::File,
     io::{self, Write},
-    os::unix::fs::PermissionsExt,
     path::Path,
 };
 
@@ -17,6 +18,7 @@ fn replace(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    #[cfg(unix)]
     tmp.as_file()
         .set_permissions(Permissions::from_mode(0o600))?;
     write(tmp.as_file_mut())?;
@@ -34,10 +36,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dst = dir.path().join("文字.txt");
         save(&dst, "first").unwrap();
+        #[cfg(unix)]
         assert_eq!(
             fs::metadata(&dst).unwrap().permissions().mode() & 0o777,
             0o600
         );
+        #[cfg(unix)]
         fs::set_permissions(&dst, Permissions::from_mode(0o644)).unwrap();
         assert!(
             replace(&dst, |f| {
@@ -50,6 +54,7 @@ mod tests {
         assert!(fs::read_to_string(&dst).unwrap() == "first");
         save(&dst, "second").unwrap();
         assert!(fs::read_to_string(&dst).unwrap() == "second");
+        #[cfg(unix)]
         assert_eq!(
             fs::metadata(&dst).unwrap().permissions().mode() & 0o777,
             0o600
