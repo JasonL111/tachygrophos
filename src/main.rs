@@ -4,7 +4,7 @@ include!("win.rs");
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-fn main() -> eframe::Result {
+fn main() -> gtk::glib::ExitCode {
     linux::run()
 }
 #[cfg(not(any(windows, target_os = "linux")))]

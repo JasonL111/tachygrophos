@@ -1,602 +1,341 @@
 use super::*;
-const BLUE: Color32 = Color32::from_rgb(28, 113, 216);
-const RED: Color32 = Color32::from_rgb(192, 28, 40);
-fn icon(p: &Painter, c: Pos2, s: f32, color: Color32, file: bool) {
-    let pt = |x, y| c + vec2(x, y) * s;
-    let line = Stroke::new(1.8 * s, color);
-    if file {
-        p.add(Shape::line(
-            vec![
-                pt(-8., 7.),
-                pt(-8., -7.),
-                pt(-2., -7.),
-                pt(0., -4.),
-                pt(8., -4.),
-                pt(8., 7.),
-                pt(-8., 7.),
-            ],
-            line,
-        ));
-        p.line_segment([pt(-7., -1.), pt(7., -1.)], line);
-    } else {
-        p.rect_filled(
-            Rect::from_center_size(pt(0., -3.), vec2(7., 12.) * s),
-            4. * s,
-            color,
-        );
-        let mut arc = vec![pt(-6.5, -2.)];
-        for i in 0..=20 {
-            let a = i as f32 * std::f32::consts::PI / 20.;
-            arc.push(pt(-6.5 * a.cos(), 6. * a.sin()))
+use adw::prelude::*;
+use gtk::{
+    Align,
+    Orientation::{Horizontal, Vertical},
+    gdk, gio, glib,
+};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
+mod actions;
+mod pane;
+use pane::Pane;
+
+const ID: &str = "io.github.JasonL111.Tachygrophos";
+const NAME: &str = "Tachygrophos";
+const TABS: [&str; 2] = ["dictation", "file"];
+
+pub fn run() -> glib::ExitCode {
+    gio::resources_register_include!("icons.gresource").expect("embedded icons");
+    glib::set_application_name(NAME);
+    glib::set_prgname(Some(ID));
+    let app = adw::Application::builder()
+        .application_id(ID)
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    // Signals are weak. Keep a single owner for the lifetime of the main loop.
+    let owner = Rc::new(RefCell::new(None::<Rc<Ui>>));
+    app.connect_activate(glib::clone!(
+        #[weak]
+        owner,
+        move |app| {
+            if let Some(ui) = owner.borrow().as_ref() {
+                ui.window.present();
+                return;
+            }
+            let mut args = std::env::args_os().skip(1).peekable();
+            let private = args.peek().is_some_and(|s| s == "--no-recovery");
+            if private {
+                args.next();
+            }
+            let ui = Ui::new(app, private);
+            owner.replace(Some(ui.clone()));
+            ui.window.present();
+            if let Some(p) = args.next() {
+                ui.request(Some(p.into()));
+            } else if models::locate().is_none() && !ui.state.borrow().pages.iter().any(|p| p.dirty)
+            {
+                ui.setup(None);
+            }
         }
-        arc.push(pt(6.5, -2.));
-        p.add(Shape::line(arc, line));
-        p.line_segment([pt(0., 6.), pt(0., 10.)], line);
-    }
-}
-fn resize(ctx: &Context) {
-    use ResizeDirection::*;
-    if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
-        return;
-    }
-    let Some(pos) = ctx.pointer_hover_pos() else {
-        return;
-    };
-    let r = ctx.screen_rect().shrink(5.);
-    let d = match (
-        pos.x < r.left(),
-        pos.x > r.right(),
-        pos.y < r.top(),
-        pos.y > r.bottom(),
-    ) {
-        (true, _, true, _) => NorthWest,
-        (true, _, _, true) => SouthWest,
-        (_, true, true, _) => NorthEast,
-        (_, true, _, true) => SouthEast,
-        (true, ..) => West,
-        (_, true, ..) => East,
-        (_, _, true, _) => North,
-        (_, _, _, true) => South,
-        _ => return,
-    };
-    ctx.set_cursor_icon(match d {
-        West | East => CursorIcon::ResizeHorizontal,
-        North | South => CursorIcon::ResizeVertical,
-        NorthEast | SouthWest => CursorIcon::ResizeNeSw,
-        _ => CursorIcon::ResizeNwSe,
-    });
-    if ctx.input(|i| i.pointer.primary_pressed()) {
-        ctx.send_viewport_cmd(ViewportCommand::BeginResize(d))
-    }
+    ));
+    app.run_with_args(&[NAME])
 }
 
-impl App {
-    fn header(&mut self, ui: &mut Ui) {
-        let r = ui.max_rect();
-        let c = r.center();
-        let dark = ui.visuals().dark_mode;
-        let fg = ui.visuals().text_color();
-        let p = ui.painter().clone();
-        let drag = ui.interact(r.shrink(5.), "title".into(), Sense::click_and_drag());
-        if drag.drag_started() {
-            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag)
+struct Ui {
+    window: adw::ApplicationWindow,
+    overlay: adw::ToastOverlay,
+    stack: adw::ViewStack,
+    switcher: adw::ViewSwitcher,
+    narrow: adw::ViewSwitcherBar,
+    small_title: adw::WindowTitle,
+    language: gtk::MenuButton,
+    panes: [Pane; 2],
+    state: RefCell<App>,
+    syncing: Cell<bool>,
+    installing: Cell<bool>,
+    banners: [adw::Banner; 2],
+}
+
+impl Ui {
+    fn new(application: &adw::Application, private: bool) -> Rc<Self> {
+        let window = adw::ApplicationWindow::builder()
+            .application(application)
+            .title(NAME)
+            .default_width(760)
+            .default_height(550)
+            .width_request(320)
+            .height_request(340)
+            .build();
+        window.set_icon_name(Some(ID));
+        let overlay = adw::ToastOverlay::new();
+        let toolbar = adw::ToolbarView::new();
+        let header = adw::HeaderBar::new();
+        let stack = adw::ViewStack::new();
+        let mut state = App::default();
+        if !private {
+            state.restore()
         }
-        if drag.double_clicked() {
-            ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(
-                !ui.input(|i| i.viewport().maximized.unwrap_or(false)),
-            ))
-        }
-        let gray = if dark {
-            Color32::from_gray(66)
-        } else {
-            Color32::from_gray(228)
-        };
-        if r.width() > 560. {
-            p.text(
-                pos2(18., c.y),
-                Align2::LEFT_CENTER,
-                "TinyASR",
-                FontId::proportional(17.),
-                fg,
-            );
-        }
-        for (i, name) in ["听写", "音频文件"].iter().enumerate() {
-            let center = c + vec2(if i == 0 { -54. } else { 54. }, 0.);
-            let b = Rect::from_center_size(center, vec2(106., 36.));
-            let a = ui.interact(b, Id::new(("view", i)), Sense::click());
-            if self.tab == i || a.hovered() && self.job.is_none() {
-                p.rect_filled(
-                    b,
-                    9.,
-                    if self.tab == i {
-                        gray
-                    } else {
-                        gray.gamma_multiply(0.5)
-                    },
-                );
-            }
-            let x = if i == 0 { 15. } else { 27. };
-            icon(&p, center - vec2(x + 10., 0.), 0.84, fg, i == 1);
-            p.text(
-                center + vec2(12., 0.),
-                Align2::CENTER_CENTER,
-                *name,
-                FontId::proportional(15.),
-                fg,
-            );
-            if a.clicked() && self.job.is_none() {
-                self.tab = i;
-                self.error.clear();
-                self.toast = None;
-            }
-        }
-        let close = pos2(r.right() - 24., c.y);
-        let a = ui
-            .interact(
-                Rect::from_center_size(close, vec2(30., 30.)),
-                Id::new("close"),
-                Sense::click(),
+        let panes = std::array::from_fn(|i| {
+            Pane::new(
+                i == 1,
+                state.store.is_some()
+                    && !matches!(state.pages[i].recovery, Recovery::Unreadable(_)),
             )
-            .on_hover_text("关闭");
-        p.circle_filled(close, 12., if a.hovered() { Color32::GRAY } else { gray });
-        for y in [-4., 4.] {
-            p.line_segment(
-                [close - vec2(4., y), close + vec2(4., y)],
-                Stroke::new(1.7_f32, fg),
-            );
+        });
+        for (i, (title, icon)) in [
+            ("听写", "audio-input-microphone-symbolic"),
+            ("音频文件", "audio-x-generic-symbolic"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            stack.add_titled_with_icon(&panes[i].root, Some(TABS[i]), title, icon);
         }
-        if a.clicked() {
-            if self.needs_close_prompt() {
-                self.closing = true;
+        stack.set_visible_child_name(TABS[state.tab]);
+        let switcher = adw::ViewSwitcher::builder()
+            .stack(&stack)
+            .policy(adw::ViewSwitcherPolicy::Wide)
+            .build();
+        let narrow = adw::ViewSwitcherBar::builder().stack(&stack).build();
+        let title = gtk::Stack::new();
+        title.set_hhomogeneous(false);
+        title.add_named(&switcher, Some("wide"));
+        let small_title = adw::WindowTitle::new("听写", "");
+        title.add_named(&small_title, Some("small"));
+        header.set_title_widget(Some(&title));
+        let bp = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 580sp").unwrap());
+        bp.add_setter(&title, "visible-child-name", Some(&"small".to_value()));
+        bp.add_setter(&narrow, "reveal", Some(&true.to_value()));
+        window.add_breakpoint(bp);
+
+        let lang = gio::Menu::new();
+        lang.append(Some("简体中文"), Some("win.script::simplified"));
+        lang.append(Some("繁體中文"), Some("win.script::traditional"));
+        let language = gtk::MenuButton::builder()
+            .label("简体")
+            .always_show_arrow(true)
+            .menu_model(&lang)
+            .tooltip_text("转写文字")
+            .build();
+        language.add_css_class("flat");
+        header.pack_start(&language);
+        let menu = gio::Menu::new();
+        let files = gio::Menu::new();
+        files.append(Some("打开音频…"), Some("win.open"));
+        files.append(Some("导出文本…"), Some("win.save"));
+        menu.append_section(None, &files);
+        let help = gio::Menu::new();
+        help.append(Some("模型与隐私"), Some("win.info"));
+        help.append(Some("键盘快捷键"), Some("win.keys"));
+        help.append(Some("关于 Tachygrophos"), Some("win.about"));
+        menu.append_section(None, &help);
+        let primary = gtk::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .tooltip_text("主菜单")
+            .primary(true)
+            .menu_model(&menu)
+            .build();
+        header.pack_end(&primary);
+        toolbar.add_top_bar(&header);
+        if !state.recovery_error.is_empty() || private {
+            let b = adw::Banner::new(if private {
+                "本次会话不读写恢复副本"
             } else {
-                ui.ctx().send_viewport_cmd(ViewportCommand::Close)
+                &state.recovery_error
+            });
+            b.set_revealed(true);
+            toolbar.add_top_bar(&b);
+        }
+        let banners = std::array::from_fn(|_| {
+            let b = adw::Banner::new("");
+            toolbar.add_top_bar(&b);
+            b
+        });
+        overlay.set_child(Some(&stack));
+        toolbar.set_content(Some(&overlay));
+        toolbar.add_bottom_bar(&narrow);
+        window.set_content(Some(&toolbar));
+        let ui = Rc::new(Self {
+            window,
+            overlay,
+            stack,
+            switcher,
+            narrow,
+            small_title,
+            language,
+            panes,
+            state: RefCell::new(state),
+            syncing: Cell::new(false),
+            installing: Cell::new(false),
+            banners,
+        });
+        ui.bind(application);
+        ui.render();
+        ui
+    }
+    fn toast(&self, text: &str) {
+        let pane = &self.panes[self.state.borrow().tab];
+        let overlay = if pane.root.visible_child_name().as_deref() == Some("text") {
+            &pane.notifications
+        } else {
+            &self.overlay
+        };
+        overlay.add_toast(adw::Toast::builder().title(text).timeout(3).build())
+    }
+    fn render(&self) {
+        self.syncing.set(true);
+        let mut state = self.state.borrow_mut();
+        let busy = state.job.is_some();
+        for (i, page) in state.pages.iter().enumerate() {
+            let active = state.tab == i;
+            if busy && !active {
+                continue;
+            }
+            self.panes[i].update(
+                page,
+                if active { state.job.as_ref() } else { None },
+                if active { &state.draft } else { "" },
+            );
+            let banner = &self.banners[i];
+            let (msg, retry) = match &page.recovery {
+                Recovery::Active => {
+                    banner.set_revealed(false);
+                    continue;
+                }
+                Recovery::WriteError(m) => (m, Some("重试保存")),
+                Recovery::Unreadable(m) => (m, None),
+                Recovery::Cleanup(m) => (m, Some("重试清理")),
+            };
+            banner.set_title(msg);
+            banner.set_button_label(retry);
+            banner.set_revealed(true);
+        }
+        self.switcher.set_sensitive(!busy);
+        self.narrow.set_sensitive(!busy);
+        self.language.set_sensitive(!busy);
+        let lang = if state.traditional {
+            "繁體"
+        } else {
+            "简体"
+        };
+        if self.language.label().as_deref() != Some(lang) {
+            self.language.set_label(lang);
+        }
+        self.small_title
+            .set_title(if state.tab == 0 { "听写" } else { "文件" });
+        self.stack.set_visible_child_name(TABS[state.tab]);
+        let page = &state.pages[state.tab];
+        let can_stop = state.job.as_ref().is_some_and(|j| !j.stop.load(Relaxed));
+        for (name, enabled) in [
+            ("stop", can_stop),
+            ("save", !busy && !page.text.is_empty()),
+            ("open", !busy),
+            ("record", !busy || (state.tab == 0 && can_stop)),
+            (
+                "copy",
+                state.job.as_ref().is_none_or(|j| j.started)
+                    && (!page.text.is_empty() || !state.draft.is_empty()),
+            ),
+        ] {
+            if let Some(a) = self
+                .window
+                .lookup_action(name)
+                .and_downcast::<gio::SimpleAction>()
+            {
+                a.set_enabled(enabled)
             }
         }
-        let menu = Rect::from_center_size(close - vec2(55., 0.), vec2(66., 34.));
-        ui.scope_builder(UiBuilder::new().max_rect(menu), |ui| {
-            ui.add_enabled_ui(self.job.is_none(), |ui| {
-                ui.spacing_mut().button_padding = vec2(9., 7.);
-                ui.menu_button(
-                    if self.traditional {
-                        "繁體    "
-                    } else {
-                        "简体    "
-                    },
-                    |ui| {
-                        for (value, s) in [(false, "简体中文"), (true, "繁體中文")] {
-                            if ui
-                                .selectable_value(&mut self.traditional, value, s)
-                                .clicked()
-                            {
-                                ui.close_menu()
-                            }
-                        }
-                    },
-                );
-            });
-        });
-        let m = menu.right_center() - vec2(14., 0.);
-        p.add(Shape::line(
-            vec![m + vec2(-4., -2.), m + vec2(0., 2.), m + vec2(4., -2.)],
-            Stroke::new(1.5_f32, fg),
-        ));
-        p.hline(
-            r.x_range(),
-            r.bottom() - 1.,
-            Stroke::new(
-                1_f32,
-                if dark {
-                    Color32::BLACK
+        let error = std::mem::take(&mut state.error);
+        let toast = state.toast.take();
+        drop(state);
+        self.syncing.set(false);
+        if let Some(text) = toast {
+            self.toast(&text)
+        }
+        if !error.is_empty() {
+            self.error("无法完成转写", &error)
+        }
+    }
+    fn request(self: &Rc<Self>, path: Option<PathBuf>) {
+        if self.state.borrow().job.is_some() || self.installing.get() {
+            return;
+        }
+        if models::locate().is_none() {
+            self.setup(path);
+            return;
+        }
+        let i = path.is_some() as usize;
+        if !self.state.borrow().pages[i].text.is_empty() {
+            let d = adw::AlertDialog::new(
+                Some("替换现有文字？"),
+                Some(if i == 0 {
+                    "新听写会替换当前听写文本。请先导出需要保留的文字。"
                 } else {
-                    Color32::from_gray(212)
-                },
+                    "新结果会替换音频文件页的文字。请先导出需要保留的文字。"
+                }),
+            );
+            d.add_response("cancel", "取消");
+            d.add_response("replace", "替换");
+            d.set_response_appearance("replace", adw::ResponseAppearance::Destructive);
+            d.set_close_response("cancel");
+            d.connect_response(
+                Some("replace"),
+                glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move |_, _| ui.start(path.clone())
+                ),
+            );
+            d.present(Some(&self.window));
+        } else {
+            self.start(path)
+        }
+    }
+    fn start(self: &Rc<Self>, path: Option<PathBuf>) {
+        let Some(dir) = models::locate() else {
+            self.setup(path);
+            return;
+        };
+        self.state.borrow_mut().start(path, dir);
+        self.render();
+        self.panes[self.state.borrow().tab].stop.grab_focus();
+        glib::timeout_add_local(
+            Duration::from_millis(40),
+            glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    ui.state.borrow_mut().poll();
+                    ui.render();
+                    if ui.state.borrow().job.is_some() {
+                        glib::ControlFlow::Continue
+                    } else {
+                        glib::ControlFlow::Break
+                    }
+                }
             ),
         );
     }
-    fn idle(&mut self, ui: &mut Ui) {
-        let file = self.tab == 1;
-        let center = ui.max_rect().center();
-        let p = ui.painter().clone();
-        let c = center - vec2(0., 77.);
-        let dark = ui.visuals().dark_mode;
-        let accent = if dark {
-            Color32::from_rgb(120, 174, 237)
-        } else {
-            BLUE
-        };
-        for i in -10i32..=10 {
-            let x = i as f32 * 8.;
-            let h = [4., 9., 17., 10., 23., 13., 7., 14., 8., 5., 2.][i.unsigned_abs() as usize];
-            p.rect_filled(
-                Rect::from_center_size(c + vec2(x, 0.), vec2(4., h * 2.)),
-                2.,
-                accent.gamma_multiply(0.46),
-            );
+    fn stop(&self) {
+        if let Some(j) = &self.state.borrow().job {
+            j.stop.store(true, Relaxed);
         }
-        p.circle_filled(c, 39., BLUE);
-        icon(&p, c, 2.25, Color32::WHITE, file);
-        p.text(
-            center - vec2(0., 6.),
-            Align2::CENTER_CENTER,
-            if file {
-                "转写音频文件"
-            } else {
-                "语音听写"
-            },
-            FontId::proportional(25.),
-            ui.visuals().strong_text_color(),
-        );
-        p.text(
-            center + vec2(0., 30.),
-            Align2::CENTER_CENTER,
-            if file {
-                "拖入 WAV、MP3、M4A、FLAC 或 OGG 文件"
-            } else {
-                "开始说话后，文字会实时显示在这里"
-            },
-            FontId::proportional(15.),
-            if dark {
-                Color32::from_gray(188)
-            } else {
-                Color32::from_gray(90)
-            },
-        );
-        if ui.max_rect().height() >= 285. {
-            let status = if self.store.is_none() {
-                "本窗口未启用异常恢复"
-            } else if matches!(self.pages[self.tab].recovery, Recovery::Unreadable(_)) {
-                "此页暂停自动保存"
-            } else {
-                "未导出的文字将以明文保存在本机"
-            };
-            let rect = p.text(
-                center + vec2(0., 130.),
-                Align2::CENTER_CENTER,
-                status,
-                FontId::proportional(13.),
-                ui.visuals().text_color(),
-            );
-            if let Some(store) = &self.store {
-                ui.interact(rect, Id::new("recovery-path"), Sense::hover())
-                    .on_hover_text(format!(
-                        "{} · 用 --no-recovery 启动可关闭",
-                        store.path(self.tab).display()
-                    ));
-            }
-        }
-        let b = Rect::from_center_size(center + vec2(0., 87.), vec2(152., 44.));
-        if ui
-            .put(
-                b,
-                Button::new(
-                    RichText::new(if file {
-                        "选择音频文件"
-                    } else {
-                        "开始听写"
-                    })
-                    .color(Color32::WHITE)
-                    .size(16.),
-                )
-                .fill(BLUE)
-                .corner_radius(24),
-            )
-            .clicked()
-        {
-            if file {
-                self.choose(false)
-            } else {
-                self.request(ui.ctx(), None)
-            }
-        }
-    }
-    fn content(&mut self, ui: &mut Ui) {
-        let file = self.tab == 1;
-        let mut title = self.pages[self.tab].source.clone();
-        if !file {
-            title = "听写文本".into()
-        }
-        ui.horizontal(|ui| {
-            if let Some(j) = &self.job {
-                if !j.ready {
-                    ui.spinner();
-                    ui.label("正在准备模型…");
-                } else {
-                    let t = j.frames / 16000;
-                    if !file {
-                        let (r, _) = ui.allocate_exact_size(vec2(25., 28.), Sense::hover());
-                        for i in -2i32..=2 {
-                            let h =
-                                4. + (j.level.sqrt() * 33.).min(23.) * (1. - i.abs() as f32 * 0.27);
-                            ui.painter().rect_filled(
-                                Rect::from_center_size(
-                                    r.center() + vec2(i as f32 * 5., 0.),
-                                    vec2(3., h),
-                                ),
-                                2.,
-                                RED,
-                            );
-                        }
-                    }
-                    ui.label(format!(
-                        "{}   {:02}:{:02}",
-                        if j.stop.load(Relaxed) {
-                            "正在结束"
-                        } else if file {
-                            "已处理"
-                        } else {
-                            "正在听写"
-                        },
-                        t / 60,
-                        t % 60
-                    ));
-                }
-            } else {
-                ui.add_sized(
-                    [ui.available_width() - 100., 26.],
-                    Label::new(RichText::new(title).strong())
-                        .halign(Align::Min)
-                        .truncate(),
-                );
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(format!(
-                    "{} 字",
-                    self.pages[self.tab].chars + self.draft.chars().count()
-                ));
-            });
-        });
-        ui.add_space(6.);
-        let bg = if ui.visuals().dark_mode {
-            Color32::from_gray(48)
-        } else {
-            Color32::WHITE
-        };
-        let height = ui.available_height() - 98.;
-        Frame::new()
-            .fill(bg)
-            .inner_margin(18)
-            .corner_radius(12)
-            .stroke(Stroke::new(1_f32, Color32::from_black_alpha(28)))
-            .show(ui, |ui| {
-                ui.set_min_size(vec2(ui.available_width(), height));
-                ScrollArea::vertical()
-                    .max_height(height)
-                    .stick_to_bottom(self.job.is_some())
-                    .show(ui, |ui| {
-                        let page = &mut self.pages[self.tab];
-                        if self.job.is_some() {
-                            if page.text.is_empty() && self.draft.is_empty() {
-                                ui.label(if file {
-                                    "正在识别音频…"
-                                } else {
-                                    "等待语音…"
-                                });
-                            } else {
-                                if page.preview().len() < page.text.len() {
-                                    ui.label("正在显示最近的文字，停止后可查看全文");
-                                }
-                                let mut job = egui::text::LayoutJob::default();
-                                for (s, color) in [
-                                    (page.preview(), ui.visuals().text_color()),
-                                    (
-                                        self.draft.as_str(),
-                                        if ui.visuals().dark_mode {
-                                            Color32::LIGHT_BLUE
-                                        } else {
-                                            BLUE
-                                        },
-                                    ),
-                                ] {
-                                    job.append(
-                                        s,
-                                        0.,
-                                        TextFormat {
-                                            font_id: FontId::proportional(20.),
-                                            color,
-                                            line_height: Some(32.),
-                                            ..Default::default()
-                                        },
-                                    );
-                                }
-                                ui.label(job);
-                            }
-                        } else {
-                            if ui
-                                .add(
-                                    TextEdit::multiline(&mut page.text)
-                                        .frame(false)
-                                        .font(FontId::proportional(19.))
-                                        .desired_width(f32::INFINITY)
-                                        .desired_rows(1)
-                                        .min_size(vec2(ui.available_width(), height)),
-                                )
-                                .changed()
-                            {
-                                page.edited = true;
-                                page.dirty = true;
-                                page.chars = page.text.chars().count();
-                            }
-                        }
-                    });
-            });
-        ui.add_space(6.);
-        ui.horizontal(|ui| {
-            if let Some(j) = &self.job {
-                if ui
-                    .add_enabled(
-                        !j.stop.load(Relaxed),
-                        Button::new(
-                            RichText::new(if file { "取消转写" } else { "停止听写" })
-                                .color(Color32::WHITE),
-                        )
-                        .fill(RED)
-                        .corner_radius(20)
-                        .min_size(vec2(120., 38.)),
-                    )
-                    .clicked()
-                {
-                    j.stop.store(true, Relaxed)
-                }
-            } else if ui
-                .add(
-                    Button::new(if file { "导入音频" } else { "重新听写" })
-                        .min_size(vec2(104., 38.)),
-                )
-                .clicked()
-            {
-                if file {
-                    self.choose(false)
-                } else {
-                    self.request(ui.ctx(), None)
-                }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let empty = self.pages[self.tab].text.is_empty() && self.draft.is_empty();
-                if ui
-                    .add_enabled(
-                        !empty,
-                        Button::new(RichText::new("复制全文").color(Color32::WHITE))
-                            .fill(BLUE)
-                            .min_size(vec2(100., 38.)),
-                    )
-                    .clicked()
-                {
-                    ui.ctx()
-                        .copy_text(format!("{}{}", self.pages[self.tab].text, self.draft));
-                    self.notify(ui.ctx(), "已复制全文")
-                }
-                if ui
-                    .add_enabled(
-                        !empty && self.job.is_none(),
-                        Button::new("导出 TXT").min_size(vec2(100., 38.)),
-                    )
-                    .clicked()
-                {
-                    self.choose(true)
-                }
-            });
-        });
-    }
-}
-impl eframe::App for App {
-    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        if self.approved {
-            return;
-        }
-        self.poll(ctx);
-        if ctx.input(|i| i.viewport().close_requested()) && self.needs_close_prompt() {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.closing = true;
-        }
-
-        if self.setup.is_none() && self.dialog.is_none() && self.pending.is_none() && !self.closing
-        {
-            resize(ctx);
-            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::R)) {
-                if let Some(j) = &self.job {
-                    if self.tab == 0 {
-                        j.stop.store(true, Relaxed)
-                    }
-                } else {
-                    self.request(ctx, None)
-                }
-            }
-
-            if self.job.is_none() {
-                if let Some(path) =
-                    ctx.input(|i| i.raw.dropped_files.first().and_then(|d| d.path.clone()))
-                {
-                    self.request(ctx, Some(path))
-                }
-                if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O)) {
-                    self.choose(false)
-                }
-                if !self.pages[self.tab].text.is_empty()
-                    && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S))
-                {
-                    self.choose(true)
-                }
-            }
-        }
-        let dark = ctx.style().visuals.dark_mode;
-        TopBottomPanel::top("header")
-            .exact_height(49.)
-            .frame(Frame::new().fill(if dark {
-                Color32::from_gray(48)
-            } else {
-                Color32::WHITE
-            }))
-            .show(ctx, |ui| self.header(ui));
-        CentralPanel::default()
-            .frame(Frame::new().inner_margin(20).fill(if dark {
-                Color32::from_gray(36)
-            } else {
-                Color32::from_gray(246)
-            }))
-            .show(ctx, |ui| {
-                if !self.recovery_error.is_empty() {
-                    ui.colored_label(
-                        if dark { Color32::LIGHT_RED } else { RED },
-                        &self.recovery_error,
-                    );
-                }
-                for i in 0..2 {
-                    let color = if dark { Color32::LIGHT_RED } else { RED };
-                    match &self.pages[i].recovery {
-                        Recovery::Active => {}
-                        Recovery::Unreadable(msg) => {
-                            ui.colored_label(color, msg);
-                        }
-                        Recovery::WriteError(msg) => {
-                            ui.colored_label(color, msg);
-                            if ui.small_button("重试保存恢复副本").clicked() {
-                                self.checkpoint(i, 0)
-                            }
-                        }
-                        Recovery::Cleanup(msg) => {
-                            ui.colored_label(color, msg);
-                            if ui.small_button("重试清理").clicked() && self.cleanup(i) {
-                                self.notify(ctx, "本地恢复副本已清除")
-                            }
-                        }
-                    }
-                }
-                if !self.error.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(if dark { Color32::LIGHT_RED } else { RED }, &self.error);
-                        if ui.small_button("关闭").clicked() {
-                            self.error.clear()
-                        }
-                    });
-                }
-                if self.job.is_none() && self.pages[self.tab].text.is_empty() {
-                    self.idle(ui)
-                } else {
-                    self.content(ui)
-                }
-            });
-        if let Some((s, until)) = &self.toast {
-            if Instant::now() < *until {
-                Area::new("toast".into())
-                    .anchor(Align2::CENTER_BOTTOM, [0., -78.])
-                    .order(Order::Foreground)
-                    .show(ctx, |ui| {
-                        Frame::new()
-                            .fill(Color32::from_gray(45))
-                            .inner_margin(Margin::symmetric(22, 10))
-                            .corner_radius(22)
-                            .show(ui, |ui| {
-                                ui.colored_label(Color32::WHITE, s);
-                            });
-                    });
-            }
-        }
-        if std::mem::take(&mut self.pages[self.tab].edited) {
-            self.checkpoint(self.tab, 0);
-        }
-        self.dialogs(ctx);
-        if !self.closing {
-            self.setup_dialog(ctx)
-        }
+        self.render();
     }
 }
