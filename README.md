@@ -2,26 +2,61 @@
 
 基于 TinyASR 的离线中文转写工具。Linux 和 Windows 共用 Rust、GTK 4 和 Libadwaita。支持中文简体、繁体，音频在本机处理。模型只在任务中加载。程序不保存录音。默认在本机明文保存未导出的文字，以供异常退出后恢复。敏感听写可用 `./tinyasr-gui --no-recovery` 启动。
 
-## 在 Windows 上使用
+## Windows x64 从源码启动
 
-将 Windows x64 ZIP 完整解压到自己的目录，打开 `Tachygrophos\bin\Tachygrophos.exe`。请保留相邻 DLL、models 和上级目录的 lib、share、etc。包内含 GTK、Libadwaita 和两个模型，无需另装 MSYS2。使用系统中文字体，如果缺失请安装简体中文补充字体。Windows N 版本需要 Media Feature Pack。
+安装 [MSYS2](https://www.msys2.org/)，从开始菜单打开 **MSYS2 UCRT64**。下列命令使用 Bash 语法，全程在同一类终端运行。使用 UCRT64 自带的 Rust 和 GTK，避免与 Visual Studio 的 MSVC 工具链混用。
 
-两端使用同一套 GTK 窗口、图标、导航、文本编辑器和快捷键。Windows 用 WASAPI 采集默认麦克风，需在系统隐私设置里允许桌面应用使用麦克风。WMA、MP4 和裸 AAC 使用 Media Foundation 解码。其他支持格式使用共享解码器。
+先更新 MSYS2。如果提示关闭终端，更新结束后重新打开 UCRT64，再执行一次，直到系统更新完毕。
 
-Windows 模型位置依次为 MODEL_DIR、程序旁的 models、`%LOCALAPPDATA%\Tachygrophos\models`。恢复副本保存在 `%LOCALAPPDATA%\Tachygrophos\state`，以明文存储。可加 `--no-recovery` 关闭。导出的 TXT 使用目标目录的 Windows 权限，请选择仅自己能访问的目录。
+```bash
+pacman -Syu
+```
 
-### Windows 开发者构建
+安装编译工具和界面依赖。
 
-在 MSYS2 UCRT64 终端安装 UCRT64 版 Rust、GCC、pkgconf、gtk4、libadwaita、librsvg、adwaita-icon-theme、Python 和 binutils。使用支持 Fontconfig 的 Pango。构建时需要 glib-compile-resources。将 MODEL_DIR 设为解压后的模型目录后执行
+```bash
+pacman -S --needed git mingw-w64-ucrt-x86_64-{rust,gcc,pkgconf,glib2,gtk4,libadwaita,gdk-pixbuf2,librsvg,adwaita-icon-theme}
+```
 
-```sh
+首次克隆、构建并运行。已有本地仓库时，进入仓库目录并确认工作区干净，用 `git switch main` 和 `git pull --ff-only origin main` 代替前两行。
+
+```bash
+git clone https://github.com/JasonL111/tachygrophos.git
+cd tachygrophos
 cargo build --release --locked
+./target/release/tinyasr-gui.exe
+```
+
+首次启动若缺少模型，点击“下载并安装”。程序调用系统 curl 下载约 37.4 MiB，校验后即可离线使用。也可将解压后的 `zh.tzf` 和 `silero_vad.onnx` 放入 `target/release/models/`，点击“重新检测”。下载地址见下方“模型与许可”。
+
+**找不到 GTK、链接失败或提示缺少 DLL 时**，在构建终端检查以下输出。应看到 UCRT64、位于 /ucrt64/bin 的工具、GNU 目标以及 GTK 4.12+ 和 Libadwaita 1.5+。源码构建的 EXE 依赖终端中的 DLL 搜索路径。直接双击运行请使用下方的便携包。
+
+```bash
+echo "$MSYSTEM"
+which cargo rustc gcc pkg-config glib-compile-resources
+rustc -vV
+pkg-config --modversion gtk4 libadwaita-1
+```
+
+### 可选：制作 Windows 便携包
+
+在仓库根目录执行。以下示例使用首次启动后安装的模型。如果模型位于其他目录，把 MODEL_DIR 改成该目录的路径。
+
+```bash
+pacman -S --needed mingw-w64-ucrt-x86_64-{python,binutils}
+MODEL_DIR="$(cygpath -m "$LOCALAPPDATA")/Tachygrophos/models"
 gdk-pixbuf-query-loaders.exe > loaders.cache
 python packaging/package-windows.py --prefix "$(cygpath -m /ucrt64)" \
   --exe target/release/tinyasr-gui.exe --cache loaders.cache --models "$MODEL_DIR"
 ```
 
-打包脚本依照 PE 导入表收集动态库、复制运行资源并校验两个模型。第三方许可见包内 share/licenses。GTK 等运行库使用 MSYS2 UCRT64 二进制包，构建配方见 https://github.com/msys2/MINGW-packages 。
+将生成的 `Tachygrophos-Windows-x86_64.zip` 完整解压，运行 `Tachygrophos\bin\Tachygrophos.exe`。保留全部 DLL 和 lib、share、etc 目录。目标电脑无需安装 MSYS2。第三方许可见 share/licenses，运行库构建配方见 [MSYS2 MINGW-packages](https://github.com/msys2/MINGW-packages)。
+
+### Windows 音频和数据目录
+
+Windows 使用 WASAPI 采集默认麦克风，请在隐私设置里允许桌面应用访问麦克风。WMA、MP4 和裸 AAC 使用 Media Foundation 解码。Windows N 版需要 Media Feature Pack。若中文显示为方框，请检查系统是否已安装中文字体。
+
+模型搜索顺序为 `MODEL_DIR`、程序旁的 `models`、`%LOCALAPPDATA%\Tachygrophos\models`。恢复副本明文保存在 `%LOCALAPPDATA%\Tachygrophos\state`，加 `--no-recovery` 可关闭。导出的 TXT 使用目标目录的 Windows 权限，请选择仅自己能访问的目录。
 
 ## 在 openSUSE 上使用
 
