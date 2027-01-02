@@ -36,7 +36,9 @@
 | Linux x86_64 | 78.1 MiB | 在文件属性中勾选“允许作为程序执行”，然后双击 `.AppImage` |
 
 > [!IMPORTANT]
-> 程序不保存录音。为便于崩溃后恢复，默认会在本机**明文保存未导出的文字**。处理敏感内容时，请在启动命令末尾加上 `--no-recovery`。这不会删除已有草稿。
+> **0.5.1 测试版默认不保存录音或转写草稿**，也不会读取或删除旧草稿。关闭前请手动导出，程序异常退出后未导出的文字无法找回。需要自动保存时，请用 `--recovery` 启动。
+>
+> 上方下载链接仍指向 **v0.5.0**。该版本默认会明文保存草稿，请加 `--no-recovery` 关闭。新版测试包见 [Actions 构建记录](https://github.com/JasonL111/tachygrophos/actions/workflows/release.yml)。
 
 ### 听写、导入与导出
 
@@ -80,9 +82,9 @@ AppImage 在 Ubuntu 24.04 上构建，需要现代 x86_64 Linux 桌面和 X11 �
 
 Windows 通过 WASAPI 使用默认麦克风。请在隐私设置中允许桌面应用访问麦克风。Windows N 版需要 Media Feature Pack 才能使用 Media Foundation。若中文显示为方框，请检查系统是否已安装中文字体。
 
-首次启动会解压到 `%LOCALAPPDATA%\Tachygrophos\portable`，无需管理员权限。升级时会复用内容未变的模型。退出所有窗口后可删除 `portable` 目录释放空间，下次启动会重建缓存。草稿另存于 `state` 目录。
+首次启动会解压到 `%LOCALAPPDATA%\Tachygrophos\portable`，无需管理员权限。升级时会复用内容未变的模型。退出所有窗口后可删除 `portable` 目录释放空间，下次启动会重建缓存。清理缓存不会删除已有草稿。
 
-模型搜索顺序为 `MODEL_DIR`、程序旁的 `models`、便携启动器指定的内置模型目录、`%LOCALAPPDATA%\Tachygrophos\models`。恢复副本明文保存在 `%LOCALAPPDATA%\Tachygrophos\state`，加 `--no-recovery` 可关闭。导出的 TXT 使用目标目录的 Windows 权限，请选择仅自己能访问的目录。
+模型搜索顺序为 `MODEL_DIR`、程序旁的 `models`、便携启动器指定的内置模型目录、`%LOCALAPPDATA%\Tachygrophos\models`。启用恢复时，草稿明文保存在 `%LOCALAPPDATA%\Tachygrophos\state`。导出的 TXT 使用目标目录的 Windows 权限，请选择仅自己能访问的目录。
 
 </details>
 
@@ -93,13 +95,24 @@ Windows 通过 WASAPI 使用默认麦克风。请在隐私设置中允许桌面�
 
 听写和文件转写使用 GTK 文本缓冲区。临时句修订时只更新末尾，模型要求整体修订时才重写已确认的文字。转写过程中可以向上滚动查看和选择全文，回到底部后自动跟随新文字。任务结束后可编辑全文。
 
-听写和文件转写各有一份恢复文件。Linux 默认目录为 `~/.local/state/tachygrophos/`，设置了绝对路径 XDG_STATE_HOME 时使用其下的 tachygrophos 目录。文件只允许当前用户读写，文字以未加密形式存储。崩溃重启会恢复到最近一次完整写入的文字，最后一句可能还在修订。原始声音、尚未识别的部分和任务进度不会恢复。恢复针对进程异常退出，不保证断电恢复。
+### 按需开启草稿恢复（0.5.1 起）
+
+每次启动时单独选择。要自动保存或找回上次异常退出前的草稿，请在程序名后加 `--recovery`。可在参数后接音频路径。
+
+| 平台 | 启动命令 |
+| --- | --- |
+| Linux | `./Tachygrophos-0.5.1-Linux-x86_64.AppImage --recovery` |
+| Windows PowerShell | `.\Tachygrophos-0.5.1-Windows-x86_64.exe --recovery` |
+| 源码构建 | `cargo run --release -- --recovery` |
+
+开启后，听写和文件转写各有一份恢复文件。Linux 默认目录为 `~/.local/state/tachygrophos/`，设置了绝对路径 XDG_STATE_HOME 时使用其下的 tachygrophos 目录。文件只允许当前用户读写，文字以未加密形式存储。崩溃后再次用 `--recovery` 启动，可恢复到最近一次完整写入的文字，最后一句可能还在修订。原始声音、尚未识别的部分和任务进度不会恢复。恢复针对进程异常退出，不保证断电恢复。
 
 ### 隐私与清理
 
-- 用 `./tinyasr-gui --no-recovery [音频路径]` 启动时，本窗口跳过草稿读取、自动保存和清理。已有草稿仍保留，正常启动后可恢复。复制全文会把临时句一起交给系统剪贴板，剪贴板管理器可能保存副本。
+- 默认启动不碰旧草稿。旧快捷方式中的 `--no-recovery` 仍然有效，同时传入两个开关时优先关闭恢复。
+- 复制全文会把临时句一起交给系统剪贴板，剪贴板管理器可能保存副本。
 - Linux 新建与覆盖 TXT 时均使用同目录私有临时文件，完整写入后替换目标。支持 Unix 权限的文件系统上，导出文件为 0600。覆盖会替换原有权限。如果共享，请只给需要的接收者授权。
-- 导出后程序尝试清理对应页的恢复副本。若提示 TXT 已保存但副本未清除，按界面路径检查权限后点击“重试清理”。未清除的文件可能会在重启后重新出现。关闭并丢弃时，两页分别清理。读取失败的旧草稿受保护，不会被自动覆盖或删除，请检查提示路径。另一个窗口无法取得锁时，该窗口不读写草稿。
+- 启用恢复后，导出时程序尝试清理对应页的恢复副本。若提示 TXT 已保存但副本未清除，按界面路径检查权限后点击“重试清理”。未清除的文件可能会在重启后重新出现。关闭并丢弃时，两页分别清理。读取失败的旧草稿受保护，不会被自动覆盖或删除，请检查提示路径。另一个窗口无法取得锁时，该窗口不读写草稿。
 - 应用删除文件无法清除系统快照、备份或外部剪贴板历史。
 
 </details>
@@ -180,7 +193,7 @@ pkg-config --modversion gtk4 libadwaita-1
 
 ```powershell
 rustup target add x86_64-pc-windows-gnu
-python packaging/portable.py Tachygrophos-0.5.0-Windows-x86_64.exe
+python packaging/portable.py Tachygrophos-0.5.1-Windows-x86_64.exe
 ```
 
 脚本按 SHA-256 锁定 v0.4.1 发行包中的 GTK 运行库、资源、许可和模型，排除旧 EXE，从当前源码编译启动器和主程序。修改图标后用 `glib-compile-resources packaging/resources.xml --sourcedir=packaging --target packaging/icons.gresource` 同步便携版资源。

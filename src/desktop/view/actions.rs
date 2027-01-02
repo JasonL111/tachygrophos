@@ -303,11 +303,12 @@ impl Ui {
         let current = models::locate();
         let privacy = if self.state.borrow().store.is_some() {
             format!(
-                "未导出的文字以明文保存在 {}。使用 --no-recovery 启动可关闭自动恢复。",
+                "未导出的文字以明文保存在 {}。下次启动时省略 --recovery 即可关闭。",
                 recovery::Store::directory().unwrap_or_default().display()
             )
         } else {
-            "此窗口不读写恢复副本。".into()
+            "此窗口不读写草稿。若要在本机明文保存并恢复未导出的文字，请使用 --recovery 启动。"
+                .into()
         };
         let d = if let Some(path) = current {
             let d = adw::AlertDialog::new(

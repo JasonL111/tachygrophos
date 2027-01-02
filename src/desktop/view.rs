@@ -18,6 +18,44 @@ const ID: &str = "io.github.JasonL111.Tachygrophos";
 const NAME: &str = "Tachygrophos";
 const TABS: [&str; 2] = ["dictation", "file"];
 
+fn launch_options(args: impl IntoIterator<Item = std::ffi::OsString>) -> (bool, Option<PathBuf>) {
+    let mut recovery = false;
+    let mut disabled = false;
+    let mut file = None;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            file = file.or_else(|| args.next().map(PathBuf::from));
+            break;
+        } else if arg == "--recovery" {
+            recovery = true;
+        } else if arg == "--no-recovery" {
+            // Old shortcuts remain private even with conflicting flags.
+            disabled = true;
+        } else if file.is_none() {
+            file = Some(PathBuf::from(arg));
+        }
+    }
+    (recovery && !disabled, file)
+}
+
+#[test]
+fn recovery_requires_explicit_opt_in() {
+    let parse = |args: &[&str]| launch_options(args.iter().map(std::ffi::OsString::from));
+    let file = || Some(PathBuf::from("会议.wav"));
+    assert_eq!(parse(&[]), (false, None));
+    assert_eq!(parse(&["会议.wav"]), (false, file()));
+    assert_eq!(parse(&["--recovery"]), (true, None));
+    assert_eq!(parse(&["--recovery", "会议.wav"]), (true, file()));
+    assert_eq!(parse(&["会议.wav", "--recovery"]), (true, file()));
+    assert_eq!(parse(&["--no-recovery", "会议.wav"]), (false, file()));
+    assert_eq!(parse(&["--no-recovery", "--recovery"]), (false, None));
+    assert_eq!(
+        parse(&["--", "--recovery"]),
+        (false, Some("--recovery".into()))
+    );
+}
+
 pub fn run() -> glib::ExitCode {
     gio::resources_register_include!("icons.gresource").expect("embedded icons");
     glib::set_application_name(NAME);
@@ -36,16 +74,12 @@ pub fn run() -> glib::ExitCode {
                 ui.window.present();
                 return;
             }
-            let mut args = std::env::args_os().skip(1).peekable();
-            let private = args.peek().is_some_and(|s| s == "--no-recovery");
-            if private {
-                args.next();
-            }
-            let ui = Ui::new(app, private);
+            let (recovery, file) = launch_options(std::env::args_os().skip(1));
+            let ui = Ui::new(app, recovery);
             owner.replace(Some(ui.clone()));
             ui.window.present();
-            if let Some(p) = args.next() {
-                ui.request(Some(p.into()));
+            if file.is_some() {
+                ui.request(file);
             } else if models::locate().is_none() && !ui.state.borrow().pages.iter().any(|p| p.dirty)
             {
                 ui.setup(None);
@@ -71,7 +105,7 @@ struct Ui {
 }
 
 impl Ui {
-    fn new(application: &adw::Application, private: bool) -> Rc<Self> {
+    fn new(application: &adw::Application, recovery: bool) -> Rc<Self> {
         let window = adw::ApplicationWindow::builder()
             .application(application)
             .title(NAME)
@@ -86,7 +120,7 @@ impl Ui {
         let header = adw::HeaderBar::new();
         let stack = adw::ViewStack::new();
         let mut state = App::default();
-        if !private {
+        if recovery {
             state.restore()
         }
         let panes = std::array::from_fn(|i| {
@@ -151,12 +185,8 @@ impl Ui {
             .build();
         header.pack_end(&primary);
         toolbar.add_top_bar(&header);
-        if !state.recovery_error.is_empty() || private {
-            let b = adw::Banner::new(if private {
-                "本次会话不读写恢复副本"
-            } else {
-                &state.recovery_error
-            });
+        if !state.recovery_error.is_empty() {
+            let b = adw::Banner::new(&state.recovery_error);
             b.set_revealed(true);
             toolbar.add_top_bar(&b);
         }

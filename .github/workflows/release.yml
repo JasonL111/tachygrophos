@@ -5,8 +5,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag to build
-        required: true
+        description: Leave blank to build main as artifacts only, or enter a version tag to publish
+        required: false
         type: string
       windows_digest:
         description: Optional verified sha256:… of the existing Windows draft asset for a Linux-only retry
@@ -26,31 +26,38 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.windows_digest && '["ubuntu-24.04"]' || '["ubuntu-24.04","windows-2022"]') }}
+        os: ${{ fromJSON(inputs.tag && inputs.windows_digest && '["ubuntu-24.04"]' || '["ubuntu-24.04","windows-2022"]') }}
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
     timeout-minutes: 60
     steps:
       # Let Git negotiate the remote object format (this repo uses SHA-256).
-      - name: Clone the public version tag
+      - name: Check out the requested version or the exact main commit
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          git clone --depth=1 --branch "$RELEASE_TAG" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
-          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+          version_ref="$RELEASE_TAG"
+          if [[ "$version_ref" != main ]]; then
+            [[ "$version_ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          fi
+          git clone --depth=1 --branch "$version_ref" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
           version=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
-          test "$RELEASE_TAG" = "v$version"
+          if [[ "$version_ref" == main ]]; then
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          else
+            test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$version_ref^{commit}")"
+            test "$version_ref" = "v$version"
+          fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
       # A main-branch retry may fix packaging without moving the source tag.
       - name: Use the dispatch commit's AppImage recipe on a manual retry
-        if: github.event_name == 'workflow_dispatch' && runner.os == 'Linux'
+        if: github.event_name == 'workflow_dispatch' && inputs.tag != '' && runner.os == 'Linux'
         run: |
           git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git restore --source="$GITHUB_SHA" -- packaging/appimage.sh
@@ -136,7 +143,18 @@ jobs:
             $first = $stamp
           }
 
+      - name: Save the tested package without publishing
+        if: env.RELEASE_TAG == 'main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tachygrophos-${{ runner.os }}-x86_64
+          path: Tachygrophos-*-x86_64.*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
       - name: Upload this platform directly to the draft
+        if: env.RELEASE_TAG != 'main'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -156,6 +174,7 @@ jobs:
           test "$digest" = "sha256:$(sha256sum "$file" | cut -d' ' -f1)"
 
   publish:
+    if: github.event_name == 'push' || (inputs.tag != '' && inputs.tag != 'main')
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 5
