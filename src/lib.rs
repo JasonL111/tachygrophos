@@ -27,6 +27,12 @@ fn verified(dir: &Path, name: &str, limit: u64) -> Result<Vec<u8>, String> {
     }
     Ok(data)
 }
+pub fn verify_models(dir: &Path) -> Result<(), String> {
+    verified(dir, "silero_vad.onnx", 4 * 1024 * 1024)?;
+    verified(dir, "zh.tzf", 64 * 1024 * 1024)?;
+    Ok(())
+}
+
 pub fn load(dir: &Path) -> Result<Models, String> {
     let vad = verified(dir, "silero_vad.onnx", 4 * 1024 * 1024)?;
     let asr = verified(dir, "zh.tzf", 64 * 1024 * 1024)?;

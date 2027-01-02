@@ -1,5 +1,6 @@
 mod audio;
 mod export;
+mod models;
 mod recovery;
 mod view;
 use audio::Update;
@@ -108,6 +109,8 @@ pub fn run() -> eframe::Result {
             }
             if let Some(p) = args.next() {
                 app.request(ctx, Some(p.into()))
+            } else if models::locate().is_none() && !app.pages.iter().any(|p| p.dirty) {
+                app.setup = Some(models::Setup::default());
             }
             Ok(Box::new(app))
         }),
@@ -141,6 +144,7 @@ struct Job {
 }
 #[derive(Default)]
 struct App {
+    setup: Option<models::Setup>,
     pages: [Page; 2],
     store: Option<recovery::Store>,
     recovery_error: String,
@@ -330,6 +334,10 @@ impl App {
         }
     }
     fn start(&mut self, ctx: &Context, path: Option<PathBuf>) {
+        let Some(dir) = models::locate() else {
+            self.setup = Some(models::Setup::new(path));
+            return;
+        };
         self.tab = path.is_some() as usize;
         self.error.clear();
         self.draft.clear();
@@ -360,9 +368,6 @@ impl App {
                 ctx.request_repaint();
             };
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let dir = std::env::current_exe()
-                    .map_err(|e| e.to_string())?
-                    .with_file_name("models");
                 if let Some(path) = path {
                     let model = tinyasr_gui::load(&dir)?;
                     audio::file(&path, &model, lang, &stop, &emit)

@@ -36,7 +36,18 @@ cd TinyASR
 
 ## 源代码与测试
 
-在 Linux 上使用当前稳定版 Rust、C 链接器和 pkg-config，运行 cargo build --release --locked。将 models 放在 target/release/tinyasr-gui 旁。源码包保留原 Windows 文件转写实现，Android 尚未接入。
+在 Linux 上安装 Rust stable、C 链接器和 pkg-config 后，从仓库根目录执行
+
+```sh
+cargo build --release --locked
+./target/release/tinyasr-gui
+```
+
+编译不下载语音模型。第一次运行时若缺少模型，点击“下载并安装”。此操作通过系统 curl 从 Hugging Face 下载约 37.4 MiB，解压后校验 SHA-256。安装位置默认为 `~/.local/share/tachygrophos/models/`，设置 XDG_DATA_HOME 时改用其下的 `tachygrophos/models/`。模型可跨构建复用。仅下载模型时需要联网，识别在本机完成。
+
+离线安装时，将解压后的 `zh.tzf` 和 `silero_vad.onnx` 放在同一目录，点击“重新检测”。程序按顺序查找包含这两个文件的目录，依次为启动时传入的 `MODEL_DIR`、可执行文件旁的 `models/` 和用户数据目录。若已有模型，可运行 `MODEL_DIR=/path/to/models ./target/release/tinyasr-gui`。文件版本不匹配时拒绝加载，请更换对应模型。
+
+源码包保留原 Windows 文件转写实现，Android 尚未接入。
 
 默认回归测试运行 `cargo test --locked`。发布前分别在 `umask 0022` 和 `umask 0077` 下运行，检查恢复失败、私有导出和模型拒绝用例。另用 `cargo audit` 检查锁定依赖的安全公告。
 
